@@ -17,10 +17,11 @@ export class LoginView implements UIView<void> {
     public constructor(
         private readonly scope: LifetimeScope,
         time: TimeService,
+        title: string,
         private readonly onLogin: () => Promise<void>,
     ) {
         this.node = createScreen('LoginView', new Color(20, 31, 52, 255));
-        createLabel(this.node, 'Enterprise 2D Game Architecture', 165, 42);
+        createLabel(this.node, title, 165, 42);
         createLabel(this.node, 'Login Feature', 90, 30, new Color(140, 188, 255, 255));
         this.uptimeLabel = createLabel(this.node, '', 25, 22);
         this.loginButton = createButton(

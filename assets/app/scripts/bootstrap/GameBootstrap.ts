@@ -11,9 +11,15 @@ import {
     Widget,
 } from 'cc';
 import { LoginView } from '../features/login/LoginView';
-import { LobbyView } from '../features/lobby/LobbyView';
+import { LobbyParams, LobbyView } from '../features/lobby/LobbyView';
+import { AudioChannel } from '../core/audio/AudioService';
 import { UILayer } from '../core/ui/UIContracts';
 import { AppContext, createAppContext } from './AppContext';
+import {
+    GAME_SETTINGS,
+    ITEM_TABLE,
+    PLAYER_PROFILE,
+} from './GameDefinitions';
 
 const { ccclass } = _decorator;
 
@@ -40,13 +46,50 @@ export class GameBootstrap extends Component {
         GameBootstrap.active = this;
         director.addPersistRootNode(this.node);
 
-        const uiRoot = this.createUIRoot();
-        const context = createAppContext(uiRoot);
+        const roots = this.createRuntimeRoots();
+        const context = createAppContext(roots.ui, roots.audio);
         this.context = context;
+        this.initialize(context).catch((error: unknown) => {
+            context.logger.error('Bootstrap initialization failed.', error);
+        });
+    }
 
+    protected update(deltaTime: number): void {
+        this.context?.time.update(deltaTime);
+        this.context?.performance.update(deltaTime);
+    }
+
+    protected onDestroy(): void {
+        if (GameBootstrap.active !== this) {
+            return;
+        }
+        this.context?.dispose();
+        this.context = undefined;
+        GameBootstrap.active = undefined;
+    }
+
+    private async initialize(context: AppContext): Promise<void> {
         context.events.on('scene/change-failed', ({ to, error }) => {
-            console.error(`[SceneFlow] Failed to navigate to "${to}".`, error);
+            context.logger.error(`Failed to navigate to "${to}".`, error);
         }, context.scope);
+
+        context.config.register(GAME_SETTINGS);
+        context.config.register(ITEM_TABLE);
+        await context.performance.measure('bootstrap.config', () => context.config.load());
+
+        const settings = context.config.get(GAME_SETTINGS);
+        context.network.setBaseUrl(settings.apiBaseUrl);
+        context.audio.setMaxEffectVoices(settings.maxEffectVoices);
+
+        context.save.register(PLAYER_PROFILE);
+        let profile = context.save.load(PLAYER_PROFILE);
+        if (profile.lobbyVisits === 0 && profile.coins !== settings.initialCoins) {
+            profile.coins = settings.initialCoins;
+            await context.save.save(PLAYER_PROFILE, profile);
+        }
+        context.audio.setMasterVolume(profile.audio.master);
+        context.audio.setChannelVolume(AudioChannel.Music, profile.audio.music);
+        context.audio.setChannelVolume(AudioChannel.Effect, profile.audio.effect);
 
         context.ui.register<void, void>({
             id: UI_ROUTES.login,
@@ -57,10 +100,11 @@ export class GameBootstrap extends Component {
             create: (scope) => new LoginView(
                 scope,
                 context.time,
+                settings.title,
                 () => context.sceneFlow.go(APP_ROUTES.lobby),
             ),
         });
-        context.ui.register<void, void>({
+        context.ui.register<LobbyParams, void>({
             id: UI_ROUTES.lobby,
             layer: UILayer.Window,
             mode: 'singleton',
@@ -68,6 +112,7 @@ export class GameBootstrap extends Component {
             modal: true,
             create: (scope) => new LobbyView(
                 scope,
+                this.createLobbyParams(context),
                 () => context.sceneFlow.go(APP_ROUTES.login),
             ),
         });
@@ -81,29 +126,37 @@ export class GameBootstrap extends Component {
         context.sceneFlow.register({
             id: APP_ROUTES.lobby,
             install: async (scope) => {
-                await context.ui.open<void, void>(UI_ROUTES.lobby, undefined, scope);
+                await context.save.update(PLAYER_PROFILE, (draft) => {
+                    draft.lobbyVisits += 1;
+                });
+                await context.ui.open<LobbyParams, void>(
+                    UI_ROUTES.lobby,
+                    this.createLobbyParams(context),
+                    scope,
+                );
             },
         });
 
-        context.sceneFlow.go(APP_ROUTES.login).catch((error: unknown) => {
-            console.error('[Bootstrap] Initial navigation failed.', error);
+        await context.sceneFlow.go(APP_ROUTES.login);
+        context.logger.info('Application initialized.', {
+            title: settings.title,
+            items: context.config.get(ITEM_TABLE).rows.length,
         });
     }
 
-    protected update(deltaTime: number): void {
-        this.context?.time.update(deltaTime);
+    private createLobbyParams(context: AppContext): LobbyParams {
+        const settings = context.config.get(GAME_SETTINGS);
+        const profile = context.save.get(PLAYER_PROFILE);
+        return {
+            title: settings.title,
+            lobbyVisits: profile.lobbyVisits,
+            coins: profile.coins,
+            itemCount: context.config.get(ITEM_TABLE).rows.length,
+            fps: context.performance.snapshot().fps,
+        };
     }
 
-    protected onDestroy(): void {
-        if (GameBootstrap.active !== this) {
-            return;
-        }
-        this.context?.dispose();
-        this.context = undefined;
-        GameBootstrap.active = undefined;
-    }
-
-    private createUIRoot(): Node {
+    private createRuntimeRoots(): { readonly ui: Node; readonly audio: Node } {
         const canvasNode = new Node('AppCanvas');
         canvasNode.layer = Layers.Enum.UI_2D;
         canvasNode.setParent(this.node);
@@ -145,6 +198,12 @@ export class GameBootstrap extends Component {
         widget.bottom = 0;
         widget.left = 0;
         widget.right = 0;
-        return uiRoot;
+
+        const audioRoot = new Node('AudioRoot');
+        audioRoot.setParent(this.node);
+        return {
+            ui: uiRoot,
+            audio: audioRoot,
+        };
     }
 }

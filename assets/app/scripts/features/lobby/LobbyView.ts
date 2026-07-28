@@ -8,27 +8,50 @@ import {
     createScreen,
 } from '../../presentation/ui/UIFactory';
 
-export class LobbyView implements UIView<void> {
+export interface LobbyParams {
+    readonly title: string;
+    readonly lobbyVisits: number;
+    readonly coins: number;
+    readonly itemCount: number;
+    readonly fps: number;
+}
+
+export class LobbyView implements UIView<LobbyParams> {
     public readonly node: Node;
     private readonly backButton: ButtonView;
 
     public constructor(
         private readonly scope: LifetimeScope,
+        params: LobbyParams,
         private readonly onBack: () => Promise<void>,
     ) {
         this.node = createScreen('LobbyView', new Color(26, 48, 42, 255));
-        createLabel(this.node, 'Lobby', 155, 48);
+        createLabel(this.node, `${params.title} · Lobby`, 170, 42);
         createLabel(
             this.node,
-            'The Login scope was disposed automatically.',
-            65,
+            `Lobby visits: ${params.lobbyVisits}  ·  Coins: ${params.coins}`,
+            90,
             24,
             new Color(161, 220, 189, 255),
+        );
+        createLabel(
+            this.node,
+            `Loaded ${params.itemCount} item configs from the common Asset Bundle.`,
+            25,
+            20,
+            new Color(180, 205, 193, 255),
+        );
+        createLabel(
+            this.node,
+            `Performance monitor: ${params.fps.toFixed(1)} FPS`,
+            -25,
+            18,
+            new Color(156, 189, 177, 255),
         );
         this.backButton = createButton(
             this.node,
             'Back to Login',
-            -70,
+            -120,
             () => this.handleBack(),
             scope,
         );

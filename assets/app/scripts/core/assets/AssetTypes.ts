@@ -16,11 +16,18 @@ export interface AssetHandle<T extends Asset> extends IDisposable {
 }
 
 export interface AssetLoadOptions {
-    readonly priority?: number;
+    readonly onProgress?: (finished: number, total: number) => void;
 }
 
 export interface PreloadOptions {
     readonly onProgress?: (completed: number, total: number) => void;
+}
+
+export interface AssetServiceStats {
+    readonly records: number;
+    readonly pending: number;
+    readonly references: number;
+    readonly bundles: number;
 }
 
 export interface IAssetService extends IDisposable {
@@ -37,6 +44,7 @@ export interface IAssetService extends IDisposable {
 
     loadBundle(name: string): Promise<void>;
     unloadBundle(name: string): void;
+    stats(): AssetServiceStats;
 }
 
 export function assetKey<T extends Asset>(

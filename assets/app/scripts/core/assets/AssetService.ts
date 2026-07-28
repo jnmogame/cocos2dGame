@@ -8,6 +8,7 @@ import {
     AssetHandle,
     AssetKey,
     AssetLoadOptions,
+    AssetServiceStats,
     IAssetService,
     PreloadOptions,
 } from './AssetTypes';
@@ -122,6 +123,16 @@ export class AssetService implements IAssetService {
         this.bundlePromises.delete(name);
     }
 
+    public stats(): AssetServiceStats {
+        const values = Array.from(this.records.values());
+        return {
+            records: values.length,
+            pending: values.filter((record) => record.asset === undefined).length,
+            references: values.reduce((total, record) => total + record.references, 0),
+            bundles: this.bundlePromises.size,
+        };
+    }
+
     public dispose(): void {
         if (this._disposed) {
             return;
@@ -167,7 +178,7 @@ export class AssetService implements IAssetService {
 
     private async loadAsset<T extends Asset>(
         key: AssetKey<T>,
-        _options: AssetLoadOptions,
+        options: AssetLoadOptions,
     ): Promise<T> {
         const bundle = await this.getBundle(key.bundle);
         return new Promise<T>((resolve, reject) => {
@@ -178,7 +189,16 @@ export class AssetService implements IAssetService {
                 }
                 resolve(asset);
             };
-            bundle.load(key.path, key.type, complete);
+            if (options.onProgress) {
+                bundle.load(
+                    key.path,
+                    key.type,
+                    (finished, total) => options.onProgress?.(finished, total),
+                    complete,
+                );
+            } else {
+                bundle.load(key.path, key.type, complete);
+            }
         });
     }
 
