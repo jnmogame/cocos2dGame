@@ -1,0 +1,241 @@
+import {
+    Asset,
+    AssetManager,
+    assetManager,
+} from 'cc';
+import { LifetimeScope } from '../lifecycle/LifetimeScope';
+import {
+    AssetHandle,
+    AssetKey,
+    AssetLoadOptions,
+    IAssetService,
+    PreloadOptions,
+} from './AssetTypes';
+
+interface AssetRecord<T extends Asset> {
+    readonly id: string;
+    readonly key: AssetKey<T>;
+    promise: Promise<T>;
+    asset?: T;
+    references: number;
+}
+
+class ManagedAssetHandle<T extends Asset> implements AssetHandle<T> {
+    private _disposed = false;
+
+    public constructor(
+        public readonly key: AssetKey<T>,
+        public readonly asset: T,
+        private readonly release: () => void,
+    ) {}
+
+    public get disposed(): boolean {
+        return this._disposed;
+    }
+
+    public dispose(): void {
+        if (this._disposed) {
+            return;
+        }
+        this._disposed = true;
+        this.release();
+    }
+}
+
+/**
+ * Reference-safe facade over Creator's AssetManager. Only dynamically loaded
+ * assets should pass through this service.
+ */
+export class AssetService implements IAssetService {
+    private readonly records = new Map<string, AssetRecord<Asset>>();
+    private readonly bundlePromises = new Map<string, Promise<AssetManager.Bundle>>();
+    private _disposed = false;
+
+    public get disposed(): boolean {
+        return this._disposed;
+    }
+
+    public async acquire<T extends Asset>(
+        key: AssetKey<T>,
+        scope: LifetimeScope,
+        options: AssetLoadOptions = {},
+    ): Promise<AssetHandle<T>> {
+        this.assertActive();
+        scope.disposed && this.throwDisposedScope(scope);
+
+        const record = this.getOrCreateRecord(key, options);
+        const asset = await record.promise;
+        if (scope.disposed) {
+            this.releaseIfUnreferenced(record);
+            this.throwDisposedScope(scope);
+        }
+
+        record.references += 1;
+        const handle = new ManagedAssetHandle(key, asset, () => this.release(record));
+        return scope.own(handle);
+    }
+
+    public async preload(
+        keys: readonly AssetKey<Asset>[],
+        options: PreloadOptions = {},
+    ): Promise<void> {
+        this.assertActive();
+        let completed = 0;
+        const total = keys.length;
+        options.onProgress?.(completed, total);
+
+        await Promise.all(keys.map(async (key) => {
+            const bundle = await this.getBundle(key.bundle);
+            await new Promise<void>((resolve, reject) => {
+                bundle.preload(key.path, key.type, (error: Error | null) => {
+                    if (error) {
+                        reject(error);
+                        return;
+                    }
+                    resolve();
+                });
+            });
+            completed += 1;
+            options.onProgress?.(completed, total);
+        }));
+    }
+
+    public async loadBundle(name: string): Promise<void> {
+        await this.getBundle(name);
+    }
+
+    public unloadBundle(name: string): void {
+        this.assertActive();
+        const liveRecord = Array.from(this.records.values()).find(
+            (record) => record.key.bundle === name && record.references > 0,
+        );
+        if (liveRecord) {
+            throw new Error(
+                `Cannot unload bundle "${name}"; asset "${liveRecord.key.path}" is still in use.`,
+            );
+        }
+
+        const bundle = assetManager.getBundle(name);
+        if (bundle) {
+            assetManager.removeBundle(bundle);
+        }
+        this.bundlePromises.delete(name);
+    }
+
+    public dispose(): void {
+        if (this._disposed) {
+            return;
+        }
+        this._disposed = true;
+
+        for (const record of this.records.values()) {
+            if (record.asset?.isValid) {
+                assetManager.releaseAsset(record.asset);
+            }
+        }
+        this.records.clear();
+        this.bundlePromises.clear();
+    }
+
+    private getOrCreateRecord<T extends Asset>(
+        key: AssetKey<T>,
+        options: AssetLoadOptions,
+    ): AssetRecord<T> {
+        const id = this.getRecordId(key);
+        const existing = this.records.get(id) as AssetRecord<T> | undefined;
+        if (existing) {
+            return existing;
+        }
+
+        const record = {
+            id,
+            key,
+            references: 0,
+        } as AssetRecord<T>;
+        record.promise = this.loadAsset(key, options)
+            .then((asset) => {
+                record.asset = asset;
+                return asset;
+            })
+            .catch((error: unknown) => {
+                this.records.delete(id);
+                throw error;
+            });
+        this.records.set(id, record as AssetRecord<Asset>);
+        return record;
+    }
+
+    private async loadAsset<T extends Asset>(
+        key: AssetKey<T>,
+        _options: AssetLoadOptions,
+    ): Promise<T> {
+        const bundle = await this.getBundle(key.bundle);
+        return new Promise<T>((resolve, reject) => {
+            const complete = (error: Error | null, asset: T) => {
+                if (error) {
+                    reject(error);
+                    return;
+                }
+                resolve(asset);
+            };
+            bundle.load(key.path, key.type, complete);
+        });
+    }
+
+    private getBundle(name: string): Promise<AssetManager.Bundle> {
+        const loaded = assetManager.getBundle(name);
+        if (loaded) {
+            return Promise.resolve(loaded);
+        }
+
+        const pending = this.bundlePromises.get(name);
+        if (pending) {
+            return pending;
+        }
+
+        const promise = new Promise<AssetManager.Bundle>((resolve, reject) => {
+            assetManager.loadBundle(name, (error, bundle) => {
+                if (error) {
+                    reject(error);
+                    return;
+                }
+                resolve(bundle);
+            });
+        }).catch((error: unknown) => {
+            this.bundlePromises.delete(name);
+            throw error;
+        });
+        this.bundlePromises.set(name, promise);
+        return promise;
+    }
+
+    private release<T extends Asset>(record: AssetRecord<T>): void {
+        record.references = Math.max(0, record.references - 1);
+        this.releaseIfUnreferenced(record);
+    }
+
+    private releaseIfUnreferenced<T extends Asset>(record: AssetRecord<T>): void {
+        if (record.references > 0 || !record.asset) {
+            return;
+        }
+
+        this.records.delete(record.id);
+        if (record.asset.isValid) {
+            assetManager.releaseAsset(record.asset);
+        }
+    }
+
+    private getRecordId<T extends Asset>(key: AssetKey<T>): string {
+        return `${key.bundle}:${key.path}:${key.type.name}`;
+    }
+
+    private assertActive(): void {
+        if (this._disposed) {
+            throw new Error('AssetService is disposed.');
+        }
+    }
+
+    private throwDisposedScope(scope: LifetimeScope): never {
+        throw new Error(`Cannot acquire an asset for disposed scope "${scope.name}".`);
+    }
+}

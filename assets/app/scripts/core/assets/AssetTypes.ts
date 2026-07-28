@@ -1,0 +1,52 @@
+import { Asset } from 'cc';
+import { IDisposable } from '../lifecycle/Disposable';
+import { LifetimeScope } from '../lifecycle/LifetimeScope';
+
+export type AssetConstructor<T extends Asset> = new (...args: any[]) => T;
+
+export interface AssetKey<T extends Asset> {
+    readonly bundle: string;
+    readonly path: string;
+    readonly type: AssetConstructor<T>;
+}
+
+export interface AssetHandle<T extends Asset> extends IDisposable {
+    readonly asset: T;
+    readonly key: AssetKey<T>;
+}
+
+export interface AssetLoadOptions {
+    readonly priority?: number;
+}
+
+export interface PreloadOptions {
+    readonly onProgress?: (completed: number, total: number) => void;
+}
+
+export interface IAssetService extends IDisposable {
+    acquire<T extends Asset>(
+        key: AssetKey<T>,
+        scope: LifetimeScope,
+        options?: AssetLoadOptions,
+    ): Promise<AssetHandle<T>>;
+
+    preload(
+        keys: readonly AssetKey<Asset>[],
+        options?: PreloadOptions,
+    ): Promise<void>;
+
+    loadBundle(name: string): Promise<void>;
+    unloadBundle(name: string): void;
+}
+
+export function assetKey<T extends Asset>(
+    bundle: string,
+    path: string,
+    type: AssetConstructor<T>,
+): AssetKey<T> {
+    return Object.freeze({
+        bundle,
+        path,
+        type,
+    });
+}
