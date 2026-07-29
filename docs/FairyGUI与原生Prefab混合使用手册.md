@@ -60,15 +60,15 @@ Creator 的日常开发流程。
 ```json
 {
   "schemaVersion": 1,
-  "source": "F:/st_game/工程/Publish",
-  "entries": ["登录"]
+  "source": "D:/GameUI/Publish",
+  "entries": ["MainMenu"]
 }
 ```
 
 更换 FairyGUI 工程或入口包时只修改 `fairygui.config.json`。命令行与插件使用同一工具：
 
 ```powershell
-node tools/sync-fairygui.mjs "F:/st_game/工程/Publish" "登录"
+node tools/sync-fairygui.mjs "D:/GameUI/Publish" "MainMenu"
 node tools/sync-fairygui.mjs --check
 ```
 

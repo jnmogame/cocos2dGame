@@ -28,8 +28,6 @@ import {
     normalizeUIOrder,
     UIOrder,
 } from '../assets/app/scripts/core/ui/UIContracts';
-import { LoginPresenter } from '../assets/app/scripts/features/login/LoginPresenter';
-import type { LoginViewPort } from '../assets/app/scripts/features/login/LoginPresenter';
 
 function assert(condition: boolean, message: string): void {
     if (!condition) {
@@ -248,65 +246,6 @@ function testObjectPool(): void {
     pool.dispose();
 }
 
-class MockLoginView implements LoginViewPort {
-    public readonly busyStates: boolean[] = [];
-    public startGame?: () => void;
-    private _disposed = false;
-
-    public get disposed(): boolean {
-        return this._disposed;
-    }
-
-    public setStartGameHandler(handler: () => void): void {
-        this.startGame = handler;
-    }
-
-    public setBusy(busy: boolean): void {
-        this.busyStates.push(busy);
-    }
-
-    public dispose(): void {
-        this._disposed = true;
-        this.startGame = undefined;
-    }
-}
-
-async function testLoginPresenter(): Promise<void> {
-    let attempts = 0;
-    let rejectStart!: (error: unknown) => void;
-    const start = new Promise<void>((_resolve, reject) => {
-        rejectStart = reject;
-    });
-    const presenter = new LoginPresenter(
-        {
-            execute: () => {
-                attempts += 1;
-                return start;
-            },
-        },
-        new Logger([]),
-    );
-    const view = new MockLoginView();
-    presenter.attach(view);
-    view.startGame?.();
-    view.startGame?.();
-
-    assert(attempts === 1, 'login presenter prevents duplicate start requests');
-    assert(
-        view.busyStates.join(',') === 'false,true',
-        'login presenter enters busy state before executing use case',
-    );
-
-    rejectStart(new Error('expected test failure'));
-    await Promise.resolve();
-    assert(
-        view.busyStates.join(',') === 'false,true,false',
-        'login presenter restores idle state after a failed use case',
-    );
-    presenter.dispose();
-    assert(view.disposed, 'login presenter disposes its view port');
-}
-
 class MockTransport implements HttpTransport {
     public lastRequest?: RawHttpRequest;
 
@@ -359,7 +298,6 @@ async function run(): Promise<void> {
     testUIOrdering();
     await testSaveRecovery();
     testObjectPool();
-    await testLoginPresenter();
     await testNetworkAndPerformance();
     console.log('Core architecture tests passed.');
 }

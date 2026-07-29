@@ -1,6 +1,0 @@
-{
-  "title": "Enterprise 2D Game",
-  "apiBaseUrl": "https://api.example.invalid",
-  "initialCoins": 1000,
-  "maxEffectVoices": 16
-}

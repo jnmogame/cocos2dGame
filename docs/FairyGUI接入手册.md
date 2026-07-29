@@ -18,7 +18,8 @@
 - Feature 使用 `TypedFairyView`，子控件、控制器、页面和动效名称受类型约束。
 - 已加入 Package、Package 引用数和 View 数量性能指标。
 
-Login 已迁移为 FairyGUI Feature；Lobby 暂时保留原生 Cocos UI，作为渐进迁移示例。
+当前是零业务包模板：`fairy-ui`、两个 Catalog 和入口列表均为空。首次接入 UI 时执行
+本手册的发布与同步流程，不需要手工创建 Package 依赖。
 
 ## 2. 架构边界
 
@@ -62,13 +63,13 @@ GRoot/Layers  FairyPackageService
 4. 将发布目录设置到独立的 Publish 目录，例如：
 
 ```text
-F:/st_game/工程/Publish
+D:/GameUI/Publish
 ```
 
 5. 发布后执行同步命令，只指定业务入口 Package：
 
 ```powershell
-npm run fairy:sync -- "F:\st_game\工程\Publish" "登录"
+npm run fairy:sync -- "D:\GameUI\Publish" "MainMenu"
 ```
 
 工具会自动：
@@ -96,8 +97,9 @@ assets/app/scripts/generated/fairy/
 ├── FairyPackageCatalog.generated.ts
 ├── FairyScreenCatalog.generated.ts
 └── editor/
-    ├── GComponentGen_UIProject.d.ts
-    └── FairyGUIGen_UIProject.d.ts
+    ├── FairyContractBase.d.ts
+    ├── GComponentGen_<Project>.d.ts
+    └── FairyGUIGen_<Project>.d.ts
 ```
 
 ## 4. 定义 Package
@@ -109,12 +111,12 @@ import { defineFairyPackage } from '../../presentation/fairy';
 import { FAIRY_PACKAGE_CATALOG } from
     '../../generated/fairy/FairyPackageCatalog.generated';
 
-const loginPackage = FAIRY_PACKAGE_CATALOG['登录'];
+const mainMenuPackage = FAIRY_PACKAGE_CATALOG.MainMenu;
 
-export const FAIRY_LOGIN = defineFairyPackage({
-    id: 'fairy/login',
+export const FAIRY_MAIN_MENU = defineFairyPackage({
+    id: 'fairy/main-menu',
     bundle: 'fairy-ui',
-    path: loginPackage.path,
+    path: mainMenuPackage.path,
 });
 ```
 
@@ -131,9 +133,8 @@ export const FAIRY_LOGIN = defineFairyPackage({
 - Package ID、FairyGUI 内部 Package ID 和 Package 名称必须全局唯一。
 - 禁止循环依赖；服务在递归加载时检测并拒绝。
 
-当前登录页只需要声明 `FAIRY_LOGIN`。框架会从 `登录.bin` 自动发现
-`font`、`登录_公用包`、`公用0`、`共用组件`，并继续发现它们的间接依赖
-`公用特效素材1`。业务代码不需要为这五个包逐一创建定义。
+业务代码只需要声明入口定义。框架会从入口 `.bin` 自动发现所有直接和间接依赖；
+业务代码不需要为依赖包逐一创建定义。
 
 ## 5. Screen Catalog 与 TypedFairyView
 
@@ -143,12 +144,12 @@ import { TypedFairyView } from '../../presentation/fairy';
 import { FAIRY_SCREEN_CATALOG } from
     '../../generated/fairy/FairyScreenCatalog.generated';
 
-const LOGIN_URL = 'ui://登录/组件_登录_主界面' as const;
-const LOGIN_SCREEN = FAIRY_SCREEN_CATALOG[LOGIN_URL];
+const MAIN_MENU_URL = 'ui://MainMenu/Main' as const;
+const MAIN_MENU_SCREEN = FAIRY_SCREEN_CATALOG[MAIN_MENU_URL];
 
-class LoginBinding extends TypedFairyView<typeof LOGIN_URL> {
+class MainMenuBinding extends TypedFairyView<typeof MAIN_MENU_URL> {
     public constructor(component: GComponent) {
-        super(LOGIN_URL, component);
+        super(MAIN_MENU_URL, component);
     }
 
     public startButton(): GButton {
@@ -172,26 +173,26 @@ class LoginBinding extends TypedFairyView<typeof LOGIN_URL> {
 每个 Feature 只有一个组合入口：
 
 ```ts
-export const LOGIN_FEATURE_INSTALLER =
-    defineFeatureInstaller<LoginFeatureContext>({
-        id: 'feature/login',
+export const MAIN_MENU_FEATURE_INSTALLER =
+    defineFeatureInstaller<MainMenuFeatureContext>({
+        id: 'feature/main-menu',
         install: (context) => {
-            // 注册 Login UI Route、Presenter 和 SceneFlow Route
+            // 注册 MainMenu UI Route、Presenter 和 SceneFlow Route
         },
     });
 ```
 
-`GameBootstrap` 不再知道 Login 的 Package、组件名、按钮或 Presenter，只注入基础设施和
-“开始游戏”用例：
+`GameBootstrap` 不应知道 Feature 的 Package、组件名、控件或 Presenter，只注入基础设施
+和跨 Feature 用例：
 
 ```ts
-LOGIN_FEATURE_INSTALLER.install({
+MAIN_MENU_FEATURE_INSTALLER.install({
     fairy: context.fairy,
     ui: context.ui,
     sceneFlow: context.sceneFlow,
     logger: context.logger,
     startGame: {
-        execute: () => context.sceneFlow.go('lobby'),
+        execute: () => context.sceneFlow.go('gameplay'),
     },
 });
 ```

@@ -104,27 +104,27 @@ Node onDisable / onDestroy / Scene 卸载
 ```json
 {
   "schemaVersion": 1,
-  "source": "F:/st_game/工程/Publish",
-  "entries": ["登录"]
+  "source": "D:/GameUI/Publish",
+  "entries": ["MainMenu"]
 }
 ```
 
 在 FairyGUI Editor 重新发布后，执行菜单“同步发布资源并生成目录”，或执行：
 
 ```powershell
-npm run fairy:sync -- "F:\st_game\工程\Publish" "登录"
+npm run fairy:sync -- "D:\GameUI\Publish" "MainMenu"
 ```
 
 Windows PowerShell 若禁止执行 `npm.ps1`，可使用：
 
 ```powershell
-npm.cmd run fairy:sync -- "F:\st_game\工程\Publish" "登录"
+npm.cmd run fairy:sync -- "D:\GameUI\Publish" "MainMenu"
 ```
 
 也可以直接使用 Node：
 
 ```powershell
-node tools/sync-fairygui.mjs "F:\st_game\工程\Publish" "登录"
+node tools/sync-fairygui.mjs "D:\GameUI\Publish" "MainMenu"
 ```
 
 同步会自动完成：

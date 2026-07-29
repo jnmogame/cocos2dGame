@@ -445,7 +445,7 @@ function createEditorCatalog(packages) {
 function validateDeclarations(packages, directory) {
     const files = readdirSync(directory)
         .filter((name) => /^GComponentGen_.*\.d\.ts$/u.test(name));
-    if (files.length === 0) {
+    if (packages.length > 0 && files.length === 0) {
         fail(`No GComponentGen declaration found in ${directory}`);
     }
     const declaredUrls = new Set();

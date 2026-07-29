@@ -9,34 +9,13 @@ import {
     UITransform,
     Widget,
 } from 'cc';
-import { LobbyParams, LobbyView } from '../features/lobby/LobbyView';
-import { AudioChannel } from '../core/audio/AudioService';
-import { UILayer } from '../core/ui/UIContracts';
 import {
     ScreenAdapter,
 } from '../core/screen/ScreenAdapter';
 import type { ScreenSnapshot } from '../core/screen/ScreenAdapter';
 import { AppContext, createAppContext } from './AppContext';
-import {
-    GAME_SETTINGS,
-    GAME_SCREEN,
-    ITEM_TABLE,
-    PLAYER_PROFILE,
-} from './GameDefinitions';
-import {
-    LOGIN_FEATURE_INSTALLER,
-    LOGIN_FLOW_ID,
-} from '../features/login/public';
+import { GAME_SCREEN } from './GameDefinitions';
 const { ccclass } = _decorator;
-
-export const APP_ROUTES = {
-    login: LOGIN_FLOW_ID,
-    lobby: 'lobby',
-} as const;
-
-export const UI_ROUTES = {
-    lobby: 'ui/lobby',
-} as const;
 
 @ccclass('GameBootstrap')
 export class GameBootstrap extends Component {
@@ -111,76 +90,20 @@ export class GameBootstrap extends Component {
             context.logger.error(`Failed to navigate to "${to}".`, error);
         }, context.scope);
 
-        context.config.register(GAME_SETTINGS);
-        context.config.register(ITEM_TABLE);
-        await context.performance.measure('bootstrap.config', () => context.config.load());
-
-        const settings = context.config.get(GAME_SETTINGS);
-        context.network.setBaseUrl(settings.apiBaseUrl);
-        context.audio.setMaxEffectVoices(settings.maxEffectVoices);
-
-        context.save.register(PLAYER_PROFILE);
-        let profile = context.save.load(PLAYER_PROFILE);
-        if (profile.lobbyVisits === 0 && profile.coins !== settings.initialCoins) {
-            profile.coins = settings.initialCoins;
-            await context.save.save(PLAYER_PROFILE, profile);
-        }
-        context.audio.setMasterVolume(profile.audio.master);
-        context.audio.setChannelVolume(AudioChannel.Music, profile.audio.music);
-        context.audio.setChannelVolume(AudioChannel.Effect, profile.audio.effect);
-
-        await LOGIN_FEATURE_INSTALLER.install({
-            fairy: context.fairy,
-            ui: context.ui,
-            sceneFlow: context.sceneFlow,
-            logger: context.logger,
-            startGame: {
-                execute: () => context.sceneFlow.go(APP_ROUTES.lobby),
-            },
+        /*
+         * Application composition root:
+         * 1. Register game config and save slots.
+         * 2. Install independent business features through FeatureInstaller.
+         * 3. Register SceneFlow/UI routes.
+         * 4. Navigate to the first game flow.
+         *
+         * Keep business code out of GameBootstrap. This method is only the
+         * asynchronous assembly boundary for the application.
+         */
+        context.logger.info('Clean application template initialized.', {
+            designWidth: GAME_SCREEN.designWidth,
+            designHeight: GAME_SCREEN.designHeight,
         });
-        context.ui.register<LobbyParams, void>({
-            id: UI_ROUTES.lobby,
-            layer: UILayer.Window,
-            mode: 'singleton',
-            cache: 'none',
-            modal: true,
-            create: (scope) => new LobbyView(
-                scope,
-                this.createLobbyParams(context),
-                () => context.sceneFlow.go(APP_ROUTES.login),
-            ),
-        });
-
-        context.sceneFlow.register({
-            id: APP_ROUTES.lobby,
-            install: async (scope) => {
-                await context.save.update(PLAYER_PROFILE, (draft) => {
-                    draft.lobbyVisits += 1;
-                });
-                await context.ui.open<LobbyParams, void>(
-                    UI_ROUTES.lobby,
-                    this.createLobbyParams(context),
-                    scope,
-                );
-            },
-        });
-        await context.sceneFlow.go(APP_ROUTES.login);
-        context.logger.info('Application initialized.', {
-            title: settings.title,
-            items: context.config.get(ITEM_TABLE).rows.length,
-        });
-    }
-
-    private createLobbyParams(context: AppContext): LobbyParams {
-        const settings = context.config.get(GAME_SETTINGS);
-        const profile = context.save.get(PLAYER_PROFILE);
-        return {
-            title: settings.title,
-            lobbyVisits: profile.lobbyVisits,
-            coins: profile.coins,
-            itemCount: context.config.get(ITEM_TABLE).rows.length,
-            fps: context.performance.snapshot().fps,
-        };
     }
 
     private createRuntimeRoots(snapshot: ScreenSnapshot): {
