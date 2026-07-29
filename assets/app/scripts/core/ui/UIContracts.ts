@@ -24,6 +24,12 @@ export interface UIViewHost {
 
 export interface UIView<TParams = void> {
     readonly node: Node;
+    /**
+     * True when the presentation backend performs its own modal hit testing
+     * and event swallowing. UIService must not add BlockInputEvents in that
+     * case because it can interrupt the backend's event bubble path.
+     */
+    readonly handlesModalInput?: boolean;
     mount?(host: UIViewHost): void;
     bringToFront?(): void;
     dispose?(): void;

@@ -378,6 +378,11 @@ export class FairyUIView<
     TComponent extends GComponent = GComponent,
 > implements UIView<TParams> {
     public readonly node: Node;
+    /**
+     * FairyGUI's InputProcessor lives on GRoot and requires events to bubble
+     * through this container. The container's opaque flag handles modal input.
+     */
+    public readonly handlesModalInput = true;
     private readonly container = new GComponent();
     private mounted = false;
     private _disposed = false;

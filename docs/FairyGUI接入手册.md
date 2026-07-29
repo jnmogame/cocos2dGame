@@ -206,9 +206,11 @@ LOGIN_FEATURE_INSTALLER.install({
 
 模态路由会同时启用：
 
-- FairyGUI 容器的输入阻挡；
-- Cocos `BlockInputEvents`；
+- FairyGUI 容器的 `opaque` 命中和 InputProcessor 事件吞噬；
 - UIService 的窗口栈和焦点规则。
+
+原生 Cocos View 仍由 UIService 添加 `BlockInputEvents`。Fairy View 声明
+`handlesModalInput`，禁止在 Fairy 容器上添加该组件，否则触摸事件会在到达 GRoot 前被截断。
 
 全屏页面建议在 FairyGUI Editor 中使用与项目设计分辨率一致的画布。项目的固定宽高切换、
 运行时 resize 和安全区规则见[多分辨率适配手册](多分辨率适配手册.md)。

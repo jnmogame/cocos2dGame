@@ -142,7 +142,9 @@ export class UIService implements IUIService {
                 view.node.setParent(layer);
                 this.setLayerRecursively(view.node, layer.layer);
             }
-            if (route.modal && !view.node.getComponent(BlockInputEvents)) {
+            if (route.modal
+                && !view.handlesModalInput
+                && !view.node.getComponent(BlockInputEvents)) {
                 view.node.addComponent(BlockInputEvents);
             }
 
