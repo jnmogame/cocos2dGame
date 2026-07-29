@@ -27,15 +27,24 @@ import {
     SceneFlowEvents,
     SceneFlowService,
 } from '../core/scene/SceneFlowService';
+import {
+    IScreenAdapter,
+} from '../core/screen/ScreenAdapter';
 import { TimeService } from '../core/time/TimeService';
 import { IUIService } from '../core/ui/UIContracts';
 import { UIService } from '../core/ui/UIService';
+import {
+    FairyGUIService,
+    IFairyGUIService,
+} from '../presentation/fairy/FairyGUIService';
 
 export const SERVICE_TOKENS = {
     appScope: createServiceToken<LifetimeScope>('AppScope'),
     events: createServiceToken<TypedEventBus<SceneFlowEvents>>('EventBus'),
     assets: createServiceToken<IAssetService>('AssetService'),
     time: createServiceToken<TimeService>('TimeService'),
+    screen: createServiceToken<IScreenAdapter>('ScreenAdapter'),
+    fairy: createServiceToken<IFairyGUIService>('FairyGUIService'),
     ui: createServiceToken<IUIService>('UIService'),
     sceneFlow: createServiceToken<SceneFlowService>('SceneFlowService'),
     logger: createServiceToken<Logger>('Logger'),
@@ -53,6 +62,8 @@ export class AppContext {
     public readonly events: TypedEventBus<SceneFlowEvents>;
     public readonly assets: IAssetService;
     public readonly time: TimeService;
+    public readonly screen: IScreenAdapter;
+    public readonly fairy: IFairyGUIService;
     public readonly ui: IUIService;
     public readonly sceneFlow: SceneFlowService;
     public readonly logger: Logger;
@@ -69,6 +80,10 @@ export class AppContext {
         this.events = services.resolve(SERVICE_TOKENS.events);
         this.assets = services.resolve(SERVICE_TOKENS.assets);
         this.time = services.resolve(SERVICE_TOKENS.time);
+        this.screen = services.resolve(SERVICE_TOKENS.screen);
+        // FairyGUI is created before UIService so active views are disposed
+        // before GRoot and its package registry during AppScope teardown.
+        this.fairy = services.resolve(SERVICE_TOKENS.fairy);
         this.ui = services.resolve(SERVICE_TOKENS.ui);
         this.sceneFlow = services.resolve(SERVICE_TOKENS.sceneFlow);
         this.logger = services.resolve(SERVICE_TOKENS.logger);
@@ -86,7 +101,12 @@ export class AppContext {
     }
 }
 
-export function createAppContext(uiRoot: Node, audioRoot: Node): AppContext {
+export function createAppContext(
+    uiRoot: Node,
+    audioRoot: Node,
+    canvasRoot: Node,
+    screen: IScreenAdapter,
+): AppContext {
     const services = new ServiceRegistry();
     const appScope = new LifetimeScope('app', (scopeName, error) => {
         console.error(`[Dispose:${scopeName}]`, error);
@@ -94,6 +114,7 @@ export function createAppContext(uiRoot: Node, audioRoot: Node): AppContext {
 
     services
         .registerValue(SERVICE_TOKENS.appScope, appScope)
+        .registerValue(SERVICE_TOKENS.screen, appScope.own(screen))
         .registerSingleton(SERVICE_TOKENS.logBuffer, () => new RingBufferLogSink())
         .registerSingleton(SERVICE_TOKENS.logger, (registry) => (
             appScope.own(new Logger([
@@ -109,6 +130,17 @@ export function createAppContext(uiRoot: Node, audioRoot: Node): AppContext {
         ))
         .registerSingleton(SERVICE_TOKENS.time, () => (
             appScope.own(new TimeService())
+        ))
+        .registerSingleton(SERVICE_TOKENS.fairy, (registry) => (
+            appScope.own(new FairyGUIService(
+                canvasRoot,
+                uiRoot,
+                registry.resolve(SERVICE_TOKENS.assets),
+                registry.resolve(SERVICE_TOKENS.screen),
+                registry.resolve(SERVICE_TOKENS.logger).child({
+                    service: 'fairy-gui',
+                }),
+            ))
         ))
         .registerSingleton(SERVICE_TOKENS.config, (registry) => (
             appScope.own(new ConfigService(
@@ -173,6 +205,18 @@ export function createAppContext(uiRoot: Node, audioRoot: Node): AppContext {
     appScope.own(context.performance.registerGauge(
         'audio.effects',
         () => context.audio.stats().effectVoices,
+    ));
+    appScope.own(context.performance.registerGauge(
+        'fairy.packages',
+        () => context.fairy.stats().packages,
+    ));
+    appScope.own(context.performance.registerGauge(
+        'fairy.packageReferences',
+        () => context.fairy.stats().references,
+    ));
+    appScope.own(context.performance.registerGauge(
+        'fairy.views',
+        () => context.fairy.stats().views,
     ));
     services.seal();
     return context;

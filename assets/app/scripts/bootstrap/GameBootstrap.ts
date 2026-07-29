@@ -7,29 +7,34 @@ import {
     Layers,
     Node,
     UITransform,
-    view,
     Widget,
 } from 'cc';
-import { LoginView } from '../features/login/LoginView';
 import { LobbyParams, LobbyView } from '../features/lobby/LobbyView';
 import { AudioChannel } from '../core/audio/AudioService';
 import { UILayer } from '../core/ui/UIContracts';
+import {
+    ScreenAdapter,
+} from '../core/screen/ScreenAdapter';
+import type { ScreenSnapshot } from '../core/screen/ScreenAdapter';
 import { AppContext, createAppContext } from './AppContext';
 import {
     GAME_SETTINGS,
+    GAME_SCREEN,
     ITEM_TABLE,
     PLAYER_PROFILE,
 } from './GameDefinitions';
-
+import {
+    LOGIN_FEATURE_INSTALLER,
+    LOGIN_FLOW_ID,
+} from '../features/login/public';
 const { ccclass } = _decorator;
 
 export const APP_ROUTES = {
-    login: 'login',
+    login: LOGIN_FLOW_ID,
     lobby: 'lobby',
 } as const;
 
 export const UI_ROUTES = {
-    login: 'ui/login',
     lobby: 'ui/lobby',
 } as const;
 
@@ -37,6 +42,7 @@ export const UI_ROUTES = {
 export class GameBootstrap extends Component {
     private static active?: GameBootstrap;
     private context?: AppContext;
+    private runtimeCanvas?: Node;
 
     protected onLoad(): void {
         if (GameBootstrap.active && GameBootstrap.active !== this) {
@@ -46,12 +52,38 @@ export class GameBootstrap extends Component {
         GameBootstrap.active = this;
         director.addPersistRootNode(this.node);
 
-        const roots = this.createRuntimeRoots();
-        const context = createAppContext(roots.ui, roots.audio);
-        this.context = context;
-        this.initialize(context).catch((error: unknown) => {
-            context.logger.error('Bootstrap initialization failed.', error);
-        });
+        const screen = new ScreenAdapter(GAME_SCREEN);
+        let context: AppContext | undefined;
+        try {
+            const roots = this.createRuntimeRoots(screen.current);
+            context = createAppContext(
+                roots.ui,
+                roots.audio,
+                roots.canvas,
+                screen,
+            );
+            screen.onChanged((snapshot) => {
+                this.resizeRuntimeRoots(roots.canvas, roots.ui, snapshot);
+            }, context.scope);
+            this.context = context;
+            this.initialize(context).catch((error: unknown) => {
+                context?.logger.error('Bootstrap initialization failed.', error);
+            });
+        } catch (error: unknown) {
+            context?.dispose();
+            if (!context) {
+                screen.dispose();
+            }
+            const runtimeCanvas = this.runtimeCanvas;
+            this.runtimeCanvas = undefined;
+            if (runtimeCanvas?.isValid) {
+                director.removePersistRootNode(runtimeCanvas);
+                runtimeCanvas.destroy();
+            }
+            director.removePersistRootNode(this.node);
+            GameBootstrap.active = undefined;
+            throw error;
+        }
     }
 
     protected update(deltaTime: number): void {
@@ -65,6 +97,12 @@ export class GameBootstrap extends Component {
         }
         this.context?.dispose();
         this.context = undefined;
+        const runtimeCanvas = this.runtimeCanvas;
+        this.runtimeCanvas = undefined;
+        if (runtimeCanvas?.isValid) {
+            director.removePersistRootNode(runtimeCanvas);
+            runtimeCanvas.destroy();
+        }
         GameBootstrap.active = undefined;
     }
 
@@ -91,18 +129,14 @@ export class GameBootstrap extends Component {
         context.audio.setChannelVolume(AudioChannel.Music, profile.audio.music);
         context.audio.setChannelVolume(AudioChannel.Effect, profile.audio.effect);
 
-        context.ui.register<void, void>({
-            id: UI_ROUTES.login,
-            layer: UILayer.Window,
-            mode: 'singleton',
-            cache: 'none',
-            modal: true,
-            create: (scope) => new LoginView(
-                scope,
-                context.time,
-                settings.title,
-                () => context.sceneFlow.go(APP_ROUTES.lobby),
-            ),
+        await LOGIN_FEATURE_INSTALLER.install({
+            fairy: context.fairy,
+            ui: context.ui,
+            sceneFlow: context.sceneFlow,
+            logger: context.logger,
+            startGame: {
+                execute: () => context.sceneFlow.go(APP_ROUTES.lobby),
+            },
         });
         context.ui.register<LobbyParams, void>({
             id: UI_ROUTES.lobby,
@@ -118,12 +152,6 @@ export class GameBootstrap extends Component {
         });
 
         context.sceneFlow.register({
-            id: APP_ROUTES.login,
-            install: async (scope) => {
-                await context.ui.open<void, void>(UI_ROUTES.login, undefined, scope);
-            },
-        });
-        context.sceneFlow.register({
             id: APP_ROUTES.lobby,
             install: async (scope) => {
                 await context.save.update(PLAYER_PROFILE, (draft) => {
@@ -136,7 +164,6 @@ export class GameBootstrap extends Component {
                 );
             },
         });
-
         await context.sceneFlow.go(APP_ROUTES.login);
         context.logger.info('Application initialized.', {
             title: settings.title,
@@ -156,16 +183,29 @@ export class GameBootstrap extends Component {
         };
     }
 
-    private createRuntimeRoots(): { readonly ui: Node; readonly audio: Node } {
-        const canvasNode = new Node('AppCanvas');
+    private createRuntimeRoots(snapshot: ScreenSnapshot): {
+        readonly canvas: Node;
+        readonly ui: Node;
+        readonly audio: Node;
+    } {
+        const scene = director.getScene();
+        if (!scene) {
+            throw new Error('Cannot create application UI roots without an active scene.');
+        }
+
+        const canvasNode = new Node('Canvas');
         canvasNode.layer = Layers.Enum.UI_2D;
-        canvasNode.setParent(this.node);
-        const designResolution = view.getDesignResolutionSize();
+        canvasNode.setParent(scene);
+        director.addPersistRootNode(canvasNode);
+        this.runtimeCanvas = canvasNode;
         canvasNode.setPosition(
-            designResolution.width / 2,
-            designResolution.height / 2,
+            snapshot.visibleWidth / 2,
+            snapshot.visibleHeight / 2,
         );
-        canvasNode.addComponent(UITransform).setContentSize(designResolution);
+        canvasNode.addComponent(UITransform).setContentSize(
+            snapshot.visibleWidth,
+            snapshot.visibleHeight,
+        );
         const canvas = canvasNode.addComponent(Canvas);
         const canvasWidget = canvasNode.addComponent(Widget);
         canvasWidget.isAlignTop = true;
@@ -188,7 +228,10 @@ export class GameBootstrap extends Component {
         const uiRoot = new Node('UIRoot');
         uiRoot.layer = Layers.Enum.UI_2D;
         uiRoot.setParent(canvasNode);
-        uiRoot.addComponent(UITransform);
+        uiRoot.addComponent(UITransform).setContentSize(
+            snapshot.visibleWidth,
+            snapshot.visibleHeight,
+        );
         const widget = uiRoot.addComponent(Widget);
         widget.isAlignTop = true;
         widget.isAlignBottom = true;
@@ -202,8 +245,31 @@ export class GameBootstrap extends Component {
         const audioRoot = new Node('AudioRoot');
         audioRoot.setParent(this.node);
         return {
+            canvas: canvasNode,
             ui: uiRoot,
             audio: audioRoot,
         };
+    }
+
+    private resizeRuntimeRoots(
+        canvasRoot: Node,
+        uiRoot: Node,
+        snapshot: ScreenSnapshot,
+    ): void {
+        if (!canvasRoot.isValid || !uiRoot.isValid) {
+            return;
+        }
+        canvasRoot.setPosition(
+            snapshot.visibleWidth / 2,
+            snapshot.visibleHeight / 2,
+        );
+        canvasRoot.getComponent(UITransform)?.setContentSize(
+            snapshot.visibleWidth,
+            snapshot.visibleHeight,
+        );
+        uiRoot.getComponent(UITransform)?.setContentSize(
+            snapshot.visibleWidth,
+            snapshot.visibleHeight,
+        );
     }
 }

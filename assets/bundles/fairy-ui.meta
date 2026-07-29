@@ -1,0 +1,16 @@
+{
+  "ver": "1.2.0",
+  "importer": "directory",
+  "imported": true,
+  "uuid": "99cceaad-b934-435b-9c49-361d05665a31",
+  "files": [],
+  "subMetas": {},
+  "userData": {
+    "isBundle": true,
+    "bundleName": "fairy-ui",
+    "priority": 3,
+    "compressionType": {},
+    "isRemoteBundle": {},
+    "bundleFilterConfig": []
+  }
+}

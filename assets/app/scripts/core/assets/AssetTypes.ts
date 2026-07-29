@@ -1,4 +1,4 @@
-import { Asset } from 'cc';
+import { Asset, AssetManager } from 'cc';
 import { IDisposable } from '../lifecycle/Disposable';
 import { LifetimeScope } from '../lifecycle/LifetimeScope';
 
@@ -13,6 +13,11 @@ export interface AssetKey<T extends Asset> {
 export interface AssetHandle<T extends Asset> extends IDisposable {
     readonly asset: T;
     readonly key: AssetKey<T>;
+}
+
+export interface AssetBundleHandle extends IDisposable {
+    readonly name: string;
+    readonly bundle: AssetManager.Bundle;
 }
 
 export interface AssetLoadOptions {
@@ -41,6 +46,11 @@ export interface IAssetService extends IDisposable {
         keys: readonly AssetKey<Asset>[],
         options?: PreloadOptions,
     ): Promise<void>;
+
+    acquireBundle(
+        name: string,
+        scope: LifetimeScope,
+    ): Promise<AssetBundleHandle>;
 
     loadBundle(name: string): Promise<void>;
     unloadBundle(name: string): void;

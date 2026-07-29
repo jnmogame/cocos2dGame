@@ -3,6 +3,7 @@
     "__type__": "cc.SceneAsset",
     "_name": "Boot",
     "_objFlags": 0,
+    "__editorExtras__": {},
     "_native": "",
     "scene": {
       "__id__": 1
@@ -12,6 +13,7 @@
     "__type__": "cc.Scene",
     "_name": "Boot",
     "_objFlags": 0,
+    "__editorExtras__": {},
     "_parent": null,
     "_children": [
       {
@@ -21,11 +23,38 @@
     "_active": true,
     "_components": [],
     "_prefab": {
-      "__id__": 11
+      "__id__": 4
+    },
+    "_lpos": {
+      "__type__": "cc.Vec3",
+      "x": 0,
+      "y": 0,
+      "z": 0
+    },
+    "_lrot": {
+      "__type__": "cc.Quat",
+      "x": 0,
+      "y": 0,
+      "z": 0,
+      "w": 1
+    },
+    "_lscale": {
+      "__type__": "cc.Vec3",
+      "x": 1,
+      "y": 1,
+      "z": 1
+    },
+    "_mobility": 0,
+    "_layer": 1073741824,
+    "_euler": {
+      "__type__": "cc.Vec3",
+      "x": 0,
+      "y": 0,
+      "z": 0
     },
     "autoReleaseAssets": false,
     "_globals": {
-      "__id__": 4
+      "__id__": 5
     },
     "_id": "c72be2f2-069c-48af-b9d8-e926a138c95d"
   },
@@ -33,6 +62,7 @@
     "__type__": "cc.Node",
     "_name": "App",
     "_objFlags": 0,
+    "__editorExtras__": {},
     "_parent": {
       "__id__": 1
     },
@@ -63,6 +93,7 @@
       "y": 1,
       "z": 1
     },
+    "_mobility": 0,
     "_layer": 0,
     "_euler": {
       "__type__": "cc.Vec3",
@@ -76,6 +107,7 @@
     "__type__": "f1a2bPE1eZHqJsMHS4/QFFi",
     "_name": "",
     "_objFlags": 0,
+    "__editorExtras__": {},
     "node": {
       "__id__": 2
     },
@@ -84,25 +116,41 @@
     "_id": "f5123cf5-9e43-44bb-a530-6e1d8c737e5a"
   },
   {
+    "__type__": "cc.PrefabInfo",
+    "root": null,
+    "asset": null,
+    "fileId": "1a45ce6a-2888-4ed7-9948-6e57f9850b22",
+    "instance": null,
+    "targetOverrides": null
+  },
+  {
     "__type__": "cc.SceneGlobals",
     "ambient": {
-      "__id__": 5
-    },
-    "shadows": {
       "__id__": 6
     },
-    "_skybox": {
+    "shadows": {
       "__id__": 7
     },
-    "fog": {
+    "_skybox": {
       "__id__": 8
     },
-    "octree": {
+    "fog": {
       "__id__": 9
     },
-    "skin": {
+    "octree": {
       "__id__": 10
-    }
+    },
+    "skin": {
+      "__id__": 11
+    },
+    "lightProbeInfo": {
+      "__id__": 12
+    },
+    "postSettings": {
+      "__id__": 13
+    },
+    "bakedWithStationaryMainLight": false,
+    "bakedWithHighpLightmap": false
   },
   {
     "__type__": "cc.AmbientInfo",
@@ -163,6 +211,7 @@
       "z": 0
     },
     "_distance": 0,
+    "_planeBias": 1,
     "_shadowColor": {
       "__type__": "cc.Color",
       "r": 76,
@@ -182,11 +231,15 @@
     "_envLightingType": 0,
     "_envmapHDR": null,
     "_envmap": null,
+    "_envmapLDR": null,
     "_diffuseMapHDR": null,
     "_diffuseMapLDR": null,
     "_enabled": false,
     "_useHDR": true,
-    "_envmapLDR": null
+    "_editableMaterial": null,
+    "_reflectionHDR": null,
+    "_reflectionLDR": null,
+    "_rotationAngle": 0
   },
   {
     "__type__": "cc.FogInfo",
@@ -227,10 +280,23 @@
   {
     "__type__": "cc.SkinInfo",
     "_enabled": false,
-    "_scale": 5
+    "_blurRadius": 0.01,
+    "_sssIntensity": 3
   },
   {
-    "__type__": "cc.PrefabInfo",
-    "fileId": "1a45ce6a-2888-4ed7-9948-6e57f9850b22"
+    "__type__": "cc.LightProbeInfo",
+    "_giScale": 1,
+    "_giSamples": 1024,
+    "_bounces": 2,
+    "_reduceRinging": 0,
+    "_showProbe": true,
+    "_showWireframe": true,
+    "_showConvex": false,
+    "_data": null,
+    "_lightProbeSphereVolume": 1
+  },
+  {
+    "__type__": "cc.PostSettingsInfo",
+    "_toneMappingType": 0
   }
 ]

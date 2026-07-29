@@ -1,0 +1,134 @@
+{
+  "ver": "1.0.27",
+  "importer": "image",
+  "imported": true,
+  "uuid": "75b15a1b-649c-45d2-9ea1-923759479f4a",
+  "files": [
+    ".json",
+    ".png"
+  ],
+  "subMetas": {
+    "6c48a": {
+      "importer": "texture",
+      "uuid": "75b15a1b-649c-45d2-9ea1-923759479f4a@6c48a",
+      "displayName": "公用0_atlas0",
+      "id": "6c48a",
+      "name": "texture",
+      "userData": {
+        "wrapModeS": "clamp-to-edge",
+        "wrapModeT": "clamp-to-edge",
+        "imageUuidOrDatabaseUri": "75b15a1b-649c-45d2-9ea1-923759479f4a",
+        "isUuid": true,
+        "visible": false,
+        "minfilter": "linear",
+        "magfilter": "linear",
+        "mipfilter": "none",
+        "anisotropy": 0
+      },
+      "ver": "1.0.22",
+      "imported": true,
+      "files": [
+        ".json"
+      ],
+      "subMetas": {}
+    },
+    "f9941": {
+      "importer": "sprite-frame",
+      "uuid": "75b15a1b-649c-45d2-9ea1-923759479f4a@f9941",
+      "displayName": "公用0_atlas0",
+      "id": "f9941",
+      "name": "spriteFrame",
+      "userData": {
+        "trimThreshold": 1,
+        "rotated": false,
+        "offsetX": 0.5,
+        "offsetY": 0,
+        "trimX": 1,
+        "trimY": 1,
+        "width": 1979,
+        "height": 958,
+        "rawWidth": 1980,
+        "rawHeight": 960,
+        "borderTop": 0,
+        "borderBottom": 0,
+        "borderLeft": 0,
+        "borderRight": 0,
+        "packable": true,
+        "pixelsToUnit": 100,
+        "pivotX": 0.5,
+        "pivotY": 0.5,
+        "meshType": 0,
+        "vertices": {
+          "rawPosition": [
+            -989.5,
+            -479,
+            0,
+            989.5,
+            -479,
+            0,
+            -989.5,
+            479,
+            0,
+            989.5,
+            479,
+            0
+          ],
+          "indexes": [
+            0,
+            1,
+            2,
+            2,
+            1,
+            3
+          ],
+          "uv": [
+            1,
+            959,
+            1980,
+            959,
+            1,
+            1,
+            1980,
+            1
+          ],
+          "nuv": [
+            0.000505050505050505,
+            0.0010416666666666667,
+            1,
+            0.0010416666666666667,
+            0.000505050505050505,
+            0.9989583333333333,
+            1,
+            0.9989583333333333
+          ],
+          "minPos": [
+            -989.5,
+            -479,
+            0
+          ],
+          "maxPos": [
+            989.5,
+            479,
+            0
+          ]
+        },
+        "isUuid": true,
+        "imageUuidOrDatabaseUri": "75b15a1b-649c-45d2-9ea1-923759479f4a@6c48a",
+        "atlasUuid": "",
+        "trimType": "auto"
+      },
+      "ver": "1.0.12",
+      "imported": true,
+      "files": [
+        ".json"
+      ],
+      "subMetas": {}
+    }
+  },
+  "userData": {
+    "type": "sprite-frame",
+    "fixAlphaTransparencyArtifacts": false,
+    "hasAlpha": true,
+    "redirect": "75b15a1b-649c-45d2-9ea1-923759479f4a@6c48a"
+  }
+}

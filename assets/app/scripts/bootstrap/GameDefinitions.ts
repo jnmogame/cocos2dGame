@@ -6,6 +6,18 @@ import {
     defineConfig,
 } from '../core/config/ConfigService';
 import { SaveSlot } from '../core/save/SaveService';
+import type { ScreenAdaptationSettings } from '../core/screen/ScreenAdapter';
+
+/**
+ * Matches the FairyGUI project's 720 x 1280 portrait design canvas.
+ * The adapter expands the shorter axis on devices with a different aspect
+ * ratio, so this whole design rectangle remains visible without distortion.
+ */
+export const GAME_SCREEN: ScreenAdaptationSettings = Object.freeze({
+    designWidth: 720,
+    designHeight: 1280,
+    symmetricSafeArea: false,
+});
 
 export interface GameSettings {
     readonly title: string;

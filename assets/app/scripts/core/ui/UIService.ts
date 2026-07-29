@@ -110,6 +110,7 @@ export class UIService implements IUIService {
         const scope = this.uiScope.createChild(routeId);
         try {
             const view = await route.create(scope);
+            scope.defer(() => this.destroyView(view));
             if (ownerScope.disposed || this._disposed) {
                 scope.dispose();
                 throw new Error(`UI open for "${routeId}" was cancelled by its owner.`);
@@ -131,16 +132,19 @@ export class UIService implements IUIService {
                 throw new Error(`UI layer "${route.layer}" does not exist.`);
             }
 
-            view.node.setParent(layer);
-            this.setLayerRecursively(view.node, layer.layer);
+            if (view.mount) {
+                view.mount({
+                    layer: route.layer,
+                    node: layer,
+                    modal: route.modal ?? false,
+                });
+            } else {
+                view.node.setParent(layer);
+                this.setLayerRecursively(view.node, layer.layer);
+            }
             if (route.modal && !view.node.getComponent(BlockInputEvents)) {
                 view.node.addComponent(BlockInputEvents);
             }
-            scope.defer(() => {
-                if (view.node.isValid) {
-                    view.node.destroy();
-                }
-            });
 
             this.blurTop();
             const routeInstances = this.instances.get(route.id) ?? [];
@@ -189,9 +193,12 @@ export class UIService implements IUIService {
         }
         this.routes.clear();
         this.uiScope.dispose();
-        if (this.root.isValid) {
-            this.root.destroyAllChildren();
+        for (const layer of this.layers.values()) {
+            if (layer.isValid) {
+                layer.destroy();
+            }
         }
+        this.layers.clear();
     }
 
     private closeInstance(instance: UIInstance, result: unknown): void {
@@ -231,8 +238,12 @@ export class UIService implements IUIService {
         this.blurTop();
         this.stack.splice(index, 1);
         this.stack.push(instance);
-        const siblingCount = instance.view.node.parent?.children.length ?? 1;
-        instance.view.node.setSiblingIndex(Math.max(0, siblingCount - 1));
+        if (instance.view.bringToFront) {
+            instance.view.bringToFront();
+        } else {
+            const siblingCount = instance.view.node.parent?.children.length ?? 1;
+            instance.view.node.setSiblingIndex(Math.max(0, siblingCount - 1));
+        }
         instance.view.onFocus?.();
     }
 
@@ -273,6 +284,13 @@ export class UIService implements IUIService {
         node.layer = layer;
         for (const child of node.children) {
             this.setLayerRecursively(child, layer);
+        }
+    }
+
+    private destroyView(view: UIView<unknown>): void {
+        view.dispose?.();
+        if (view.node.isValid) {
+            view.node.destroy();
         }
     }
 

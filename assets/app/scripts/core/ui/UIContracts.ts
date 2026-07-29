@@ -16,8 +16,17 @@ export enum UILayer {
 export type UICachePolicy = 'none' | 'instance';
 export type UIInstanceMode = 'singleton' | 'multiple';
 
+export interface UIViewHost {
+    readonly layer: UILayer;
+    readonly node: Node;
+    readonly modal: boolean;
+}
+
 export interface UIView<TParams = void> {
     readonly node: Node;
+    mount?(host: UIViewHost): void;
+    bringToFront?(): void;
+    dispose?(): void;
     onCreate?(): void;
     onOpen?(params: TParams): void;
     onRefresh?(params: TParams): void;

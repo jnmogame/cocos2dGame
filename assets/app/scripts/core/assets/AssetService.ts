@@ -5,6 +5,7 @@ import {
 } from 'cc';
 import { LifetimeScope } from '../lifecycle/LifetimeScope';
 import {
+    AssetBundleHandle,
     AssetHandle,
     AssetKey,
     AssetLoadOptions,
@@ -43,6 +44,28 @@ class ManagedAssetHandle<T extends Asset> implements AssetHandle<T> {
     }
 }
 
+class ManagedBundleHandle implements AssetBundleHandle {
+    private _disposed = false;
+
+    public constructor(
+        public readonly name: string,
+        public readonly bundle: AssetManager.Bundle,
+        private readonly release: () => void,
+    ) {}
+
+    public get disposed(): boolean {
+        return this._disposed;
+    }
+
+    public dispose(): void {
+        if (this._disposed) {
+            return;
+        }
+        this._disposed = true;
+        this.release();
+    }
+}
+
 /**
  * Reference-safe facade over Creator's AssetManager. Only dynamically loaded
  * assets should pass through this service.
@@ -50,6 +73,8 @@ class ManagedAssetHandle<T extends Asset> implements AssetHandle<T> {
 export class AssetService implements IAssetService {
     private readonly records = new Map<string, AssetRecord<Asset>>();
     private readonly bundlePromises = new Map<string, Promise<AssetManager.Bundle>>();
+    private readonly bundleReferences = new Map<string, number>();
+    private readonly pinnedBundles = new Set<string>();
     private _disposed = false;
 
     public get disposed(): boolean {
@@ -65,15 +90,31 @@ export class AssetService implements IAssetService {
         scope.disposed && this.throwDisposedScope(scope);
 
         const record = this.getOrCreateRecord(key, options);
-        const asset = await record.promise;
-        if (scope.disposed) {
-            this.releaseIfUnreferenced(record);
-            this.throwDisposedScope(scope);
-        }
-
         record.references += 1;
-        const handle = new ManagedAssetHandle(key, asset, () => this.release(record));
-        return scope.own(handle);
+        let referenceHeld = true;
+        const releaseReference = () => {
+            if (!referenceHeld) {
+                return;
+            }
+            referenceHeld = false;
+            this.release(record);
+        };
+
+        try {
+            const asset = await record.promise;
+            if (this._disposed) {
+                throw new Error('AssetService was disposed while loading an asset.');
+            }
+            if (scope.disposed) {
+                this.throwDisposedScope(scope);
+            }
+
+            const handle = new ManagedAssetHandle(key, asset, releaseReference);
+            return scope.own(handle);
+        } catch (error: unknown) {
+            releaseReference();
+            throw error;
+        }
     }
 
     public async preload(
@@ -101,26 +142,76 @@ export class AssetService implements IAssetService {
         }));
     }
 
+    public async acquireBundle(
+        name: string,
+        scope: LifetimeScope,
+    ): Promise<AssetBundleHandle> {
+        this.assertActive();
+        scope.disposed && this.throwDisposedScope(scope);
+
+        this.bundleReferences.set(
+            name,
+            (this.bundleReferences.get(name) ?? 0) + 1,
+        );
+        let referenceHeld = true;
+        const releaseReference = () => {
+            if (!referenceHeld) {
+                return;
+            }
+            referenceHeld = false;
+            this.releaseBundle(name);
+        };
+
+        try {
+            const bundle = await this.getBundle(name);
+            if (this._disposed) {
+                throw new Error('AssetService was disposed while loading a bundle.');
+            }
+            if (scope.disposed) {
+                this.throwDisposedScope(scope);
+            }
+            return scope.own(new ManagedBundleHandle(
+                name,
+                bundle,
+                releaseReference,
+            ));
+        } catch (error: unknown) {
+            releaseReference();
+            throw error;
+        }
+    }
+
     public async loadBundle(name: string): Promise<void> {
-        await this.getBundle(name);
+        this.assertActive();
+        this.pinnedBundles.add(name);
+        try {
+            await this.getBundle(name);
+        } catch (error: unknown) {
+            this.pinnedBundles.delete(name);
+            throw error;
+        }
     }
 
     public unloadBundle(name: string): void {
         this.assertActive();
+        this.pinnedBundles.delete(name);
         const liveRecord = Array.from(this.records.values()).find(
             (record) => record.key.bundle === name && record.references > 0,
         );
         if (liveRecord) {
+            this.pinnedBundles.add(name);
             throw new Error(
                 `Cannot unload bundle "${name}"; asset "${liveRecord.key.path}" is still in use.`,
             );
         }
-
-        const bundle = assetManager.getBundle(name);
-        if (bundle) {
-            assetManager.removeBundle(bundle);
+        if ((this.bundleReferences.get(name) ?? 0) > 0) {
+            this.pinnedBundles.add(name);
+            throw new Error(
+                `Cannot unload bundle "${name}"; scoped bundle handles are still in use.`,
+            );
         }
-        this.bundlePromises.delete(name);
+
+        this.removeBundle(name);
     }
 
     public stats(): AssetServiceStats {
@@ -146,6 +237,8 @@ export class AssetService implements IAssetService {
         }
         this.records.clear();
         this.bundlePromises.clear();
+        this.bundleReferences.clear();
+        this.pinnedBundles.clear();
     }
 
     private getOrCreateRecord<T extends Asset>(
@@ -235,7 +328,13 @@ export class AssetService implements IAssetService {
     }
 
     private releaseIfUnreferenced<T extends Asset>(record: AssetRecord<T>): void {
-        if (record.references > 0 || !record.asset) {
+        if (record.references > 0) {
+            return;
+        }
+        if (!record.asset) {
+            if (!this.records.has(record.id)) {
+                this.tryUnloadBundle(record.key.bundle);
+            }
             return;
         }
 
@@ -243,6 +342,43 @@ export class AssetService implements IAssetService {
         if (record.asset.isValid) {
             assetManager.releaseAsset(record.asset);
         }
+        this.tryUnloadBundle(record.key.bundle);
+    }
+
+    private releaseBundle(name: string): void {
+        const references = Math.max(
+            0,
+            (this.bundleReferences.get(name) ?? 0) - 1,
+        );
+        if (references === 0) {
+            this.bundleReferences.delete(name);
+        } else {
+            this.bundleReferences.set(name, references);
+        }
+        this.tryUnloadBundle(name);
+    }
+
+    private tryUnloadBundle(name: string): void {
+        if (this.pinnedBundles.has(name)) {
+            return;
+        }
+        if ((this.bundleReferences.get(name) ?? 0) > 0) {
+            return;
+        }
+        const hasLiveAssets = Array.from(this.records.values()).some(
+            (record) => record.key.bundle === name && record.references > 0,
+        );
+        if (!hasLiveAssets) {
+            this.removeBundle(name);
+        }
+    }
+
+    private removeBundle(name: string): void {
+        const bundle = assetManager.getBundle(name);
+        if (bundle) {
+            assetManager.removeBundle(bundle);
+        }
+        this.bundlePromises.delete(name);
     }
 
     private getRecordId<T extends Asset>(key: AssetKey<T>): string {

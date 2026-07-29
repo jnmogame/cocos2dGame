@@ -1,4 +1,5 @@
 import { TypedEventBus } from '../assets/app/scripts/core/events/TypedEventBus';
+import { defineFeatureInstaller } from '../assets/app/scripts/core/feature/FeatureInstaller';
 import { LifetimeScope } from '../assets/app/scripts/core/lifecycle/LifetimeScope';
 import { Logger } from '../assets/app/scripts/core/logging/Logger';
 import {
@@ -9,6 +10,11 @@ import {
 } from '../assets/app/scripts/core/network/NetworkService';
 import { PerformanceMonitor } from '../assets/app/scripts/core/performance/PerformanceMonitor';
 import {
+    calculateExpandedViewport,
+    calculateSafeArea,
+    chooseScreenFitPolicy,
+} from '../assets/app/scripts/core/screen/ScreenLayout';
+import {
     PoolDefinition,
     PoolService,
 } from '../assets/app/scripts/core/pool/PoolService';
@@ -18,6 +24,8 @@ import {
     StorageAdapter,
 } from '../assets/app/scripts/core/save/SaveService';
 import { TimeDomain, TimeService } from '../assets/app/scripts/core/time/TimeService';
+import { LoginPresenter } from '../assets/app/scripts/features/login/LoginPresenter';
+import type { LoginViewPort } from '../assets/app/scripts/features/login/LoginPresenter';
 
 function assert(condition: boolean, message: string): void {
     if (!condition) {
@@ -56,6 +64,62 @@ function testScopedEvents(): void {
     bus.emit('ping', 2);
     assert(total === 2, 'scope removes event subscription');
     bus.dispose();
+}
+
+function testFeatureInstaller(): void {
+    let installedValue = 0;
+    const installer = defineFeatureInstaller<{ value: number }>({
+        id: 'feature/test',
+        install: (context) => {
+            installedValue = context.value;
+        },
+    });
+    installer.install({ value: 7 });
+    assert(installedValue === 7, 'feature installer receives composition context');
+    assert(Object.isFrozen(installer), 'feature installer definition is immutable');
+
+    let rejectedEmptyId = false;
+    try {
+        defineFeatureInstaller({
+            id: ' ',
+            install: () => undefined,
+        });
+    } catch {
+        rejectedEmptyId = true;
+    }
+    assert(rejectedEmptyId, 'feature installer rejects an empty id');
+}
+
+function testScreenLayout(): void {
+    const standard = calculateExpandedViewport(720, 1280, 720, 1280);
+    assert(standard.width === 720, 'standard viewport keeps design width');
+    assert(standard.height === 1280, 'standard viewport keeps design height');
+
+    const tall = calculateExpandedViewport(720, 1280, 1080, 2400);
+    assert(tall.width === 720, 'tall screens use fixed-width');
+    assert(tall.height === 1600, 'tall screens expose extra logical height');
+
+    const tablet = calculateExpandedViewport(720, 1280, 2048, 2732);
+    assert(
+        chooseScreenFitPolicy(720, 1280, 2048, 2732) === 'fixed-height',
+        'wide tablets use fixed-height',
+    );
+    assert(
+        Math.abs(tablet.width - 959.53) < 0.01,
+        'wide tablets expose extra logical width',
+    );
+    assert(tablet.height === 1280, 'wide tablets keep the design height');
+
+    const safe = calculateSafeArea(720, 1280, {
+        x: 20,
+        y: 34,
+        width: 680,
+        height: 1200,
+    });
+    assert(safe.safeInsets.top === 46, 'safe area calculates top inset');
+    assert(safe.safeInsets.right === 20, 'safe area calculates right inset');
+    assert(safe.safeInsets.bottom === 34, 'safe area calculates bottom inset');
+    assert(safe.safeAreaTopLeft.y === 46, 'safe area converts to FairyGUI origin');
 }
 
 function testTimeDomains(): void {
@@ -153,6 +217,65 @@ function testObjectPool(): void {
     pool.dispose();
 }
 
+class MockLoginView implements LoginViewPort {
+    public readonly busyStates: boolean[] = [];
+    public startGame?: () => void;
+    private _disposed = false;
+
+    public get disposed(): boolean {
+        return this._disposed;
+    }
+
+    public setStartGameHandler(handler: () => void): void {
+        this.startGame = handler;
+    }
+
+    public setBusy(busy: boolean): void {
+        this.busyStates.push(busy);
+    }
+
+    public dispose(): void {
+        this._disposed = true;
+        this.startGame = undefined;
+    }
+}
+
+async function testLoginPresenter(): Promise<void> {
+    let attempts = 0;
+    let rejectStart!: (error: unknown) => void;
+    const start = new Promise<void>((_resolve, reject) => {
+        rejectStart = reject;
+    });
+    const presenter = new LoginPresenter(
+        {
+            execute: () => {
+                attempts += 1;
+                return start;
+            },
+        },
+        new Logger([]),
+    );
+    const view = new MockLoginView();
+    presenter.attach(view);
+    view.startGame?.();
+    view.startGame?.();
+
+    assert(attempts === 1, 'login presenter prevents duplicate start requests');
+    assert(
+        view.busyStates.join(',') === 'false,true',
+        'login presenter enters busy state before executing use case',
+    );
+
+    rejectStart(new Error('expected test failure'));
+    await Promise.resolve();
+    assert(
+        view.busyStates.join(',') === 'false,true,false',
+        'login presenter restores idle state after a failed use case',
+    );
+    presenter.dispose();
+    assert(view.disposed, 'login presenter disposes its view port');
+}
+
 class MockTransport implements HttpTransport {
     public lastRequest?: RawHttpRequest;
 
@@ -199,9 +322,12 @@ async function testNetworkAndPerformance(): Promise<void> {
 async function run(): Promise<void> {
     testLifetimeScope();
     testScopedEvents();
+    testFeatureInstaller();
+    testScreenLayout();
     testTimeDomains();
     await testSaveRecovery();
     testObjectPool();
+    await testLoginPresenter();
     await testNetworkAndPerformance();
     console.log('Core architecture tests passed.');
 }
