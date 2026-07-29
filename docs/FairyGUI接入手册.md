@@ -1,5 +1,8 @@
 # FairyGUI 接入手册
 
+需要把 FairyGUI Component 作为可保存的 Cocos Scene 节点使用时，参阅
+[FairySceneNode 完整使用手册](FairySceneNode完整使用手册.md)。
+
 ## 1. 当前接入状态
 
 工程已经完成 FairyGUI 运行层接入：
@@ -256,8 +259,9 @@ onBlur
 8. 使用 `defineFeatureInstaller` 集中注册 UI Route 和 SceneFlow Route。
 9. Bootstrap 只安装 Feature 并注入跨 Feature UseCase。
 
-迁移期间可以保留原生 UI，但同一功能页面不要混合 FairyGUI 和原生 Prefab。两个后端同时显示时，
-最近打开的 FairyGUI 根会被提升到顶部，跨后端的精细穿插层级不作为支持目标。
+迁移期间可以保留原生 UI，也可以在同一功能中组合 FairyGUI 和原生 Prefab。两种后端已经接入
+同一套 `UILayer + order` 渲染树；详细规则、战斗单位和 HUD 示例见
+[FairyGUI 与原生 Prefab 混合使用手册](FairyGUI与原生Prefab混合使用手册.md)。
 
 ## 10. 发布前检查
 

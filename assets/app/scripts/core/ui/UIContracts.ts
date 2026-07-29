@@ -1,4 +1,4 @@
-import { Node } from 'cc';
+import type { Node } from 'cc';
 import { IDisposable } from '../lifecycle/Disposable';
 import { LifetimeScope } from '../lifecycle/LifetimeScope';
 
@@ -16,9 +16,33 @@ export enum UILayer {
 export type UICachePolicy = 'none' | 'instance';
 export type UIInstanceMode = 'singleton' | 'multiple';
 
+export const UI_ORDER_MIN = -10_000;
+export const UI_ORDER_MAX = 10_000;
+
+/**
+ * Common local ordering values inside one UILayer. Layer order always wins;
+ * this value only orders content that belongs to the same semantic layer.
+ */
+export const UIOrder = Object.freeze({
+    Background: -1_000,
+    Default: 0,
+    Foreground: 1_000,
+});
+
+export function normalizeUIOrder(order: number = UIOrder.Default): number {
+    if (!Number.isInteger(order)
+        || order < UI_ORDER_MIN
+        || order > UI_ORDER_MAX) {
+        throw new Error(
+            `UI order must be an integer between ${UI_ORDER_MIN} and ${UI_ORDER_MAX}.`,
+        );
+    }
+    return order;
+}
+
 export interface UIViewHost {
     readonly layer: UILayer;
-    readonly node: Node;
+    readonly order: number;
     readonly modal: boolean;
 }
 
@@ -32,6 +56,7 @@ export interface UIView<TParams = void> {
     readonly handlesModalInput?: boolean;
     mount?(host: UIViewHost): void;
     bringToFront?(): void;
+    setOrder?(order: number): void;
     dispose?(): void;
     onCreate?(): void;
     onOpen?(params: TParams): void;
@@ -44,6 +69,7 @@ export interface UIView<TParams = void> {
 export interface UIRoute<TParams = void, TResult = void> {
     readonly id: string;
     readonly layer: UILayer;
+    readonly order?: number;
     readonly mode: UIInstanceMode;
     readonly cache: UICachePolicy;
     readonly modal?: boolean;
@@ -55,8 +81,46 @@ export interface UIRoute<TParams = void, TResult = void> {
 
 export interface UIHandle<TResult = void> extends IDisposable {
     readonly routeId: string;
+    readonly order: number;
     readonly result: Promise<TResult | undefined>;
+    setOrder(order: number): void;
     close(result?: TResult): void;
+}
+
+export interface UIRenderPlacement {
+    readonly name: string;
+    readonly layer: UILayer;
+    readonly order: number;
+    readonly modal: boolean;
+}
+
+/**
+ * Backend-neutral mount returned by the shared render hierarchy.
+ */
+export interface UIRenderMount extends IDisposable {
+    readonly node: Node;
+    readonly order: number;
+    bringToFront(): void;
+    setOrder(order: number): void;
+}
+
+/**
+ * Allows UIService to place native Creator nodes in the same ordered tree as
+ * another presentation backend without depending on that backend directly.
+ */
+export interface IUIRenderBridge {
+    mountNative(node: Node, placement: UIRenderPlacement): UIRenderMount;
+}
+
+export interface NativeUIHostOptions {
+    readonly name?: string;
+    readonly layer: UILayer;
+    readonly order?: number;
+    readonly modal?: boolean;
+}
+
+export interface NativeUIHost extends UIRenderMount {
+    add(node: Node): void;
 }
 
 export interface IUIService extends IDisposable {
@@ -66,6 +130,10 @@ export interface IUIService extends IDisposable {
         params: TParams,
         ownerScope: LifetimeScope,
     ): Promise<UIHandle<TResult>>;
+    createNativeHost(
+        options: NativeUIHostOptions,
+        ownerScope: LifetimeScope,
+    ): NativeUIHost;
     closeTop(result?: unknown): boolean;
     closeRoute(routeId: string): void;
 }

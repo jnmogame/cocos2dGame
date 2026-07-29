@@ -24,6 +24,10 @@ import {
     StorageAdapter,
 } from '../assets/app/scripts/core/save/SaveService';
 import { TimeDomain, TimeService } from '../assets/app/scripts/core/time/TimeService';
+import {
+    normalizeUIOrder,
+    UIOrder,
+} from '../assets/app/scripts/core/ui/UIContracts';
 import { LoginPresenter } from '../assets/app/scripts/features/login/LoginPresenter';
 import type { LoginViewPort } from '../assets/app/scripts/features/login/LoginPresenter';
 
@@ -141,6 +145,33 @@ function testTimeDomains(): void {
 
     scope.dispose();
     time.dispose();
+}
+
+function testUIOrdering(): void {
+    assert(
+        normalizeUIOrder() === UIOrder.Default,
+        'UI order defaults to the shared default bucket',
+    );
+    assert(
+        normalizeUIOrder(UIOrder.Foreground) > normalizeUIOrder(UIOrder.Background),
+        'larger local UI order renders in front',
+    );
+
+    let rejectedFraction = false;
+    try {
+        normalizeUIOrder(1.5);
+    } catch {
+        rejectedFraction = true;
+    }
+    assert(rejectedFraction, 'UI order rejects non-integer values');
+
+    let rejectedRange = false;
+    try {
+        normalizeUIOrder(10_001);
+    } catch {
+        rejectedRange = true;
+    }
+    assert(rejectedRange, 'UI order rejects values outside the supported range');
 }
 
 class MemoryStorage implements StorageAdapter {
@@ -325,6 +356,7 @@ async function run(): Promise<void> {
     testFeatureInstaller();
     testScreenLayout();
     testTimeDomains();
+    testUIOrdering();
     await testSaveRecovery();
     testObjectPool();
     await testLoginPresenter();

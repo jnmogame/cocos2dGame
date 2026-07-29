@@ -19,6 +19,7 @@ export interface FairyRouteDefinition<
 > {
     readonly id: string;
     readonly layer: UILayer;
+    readonly order?: number;
     readonly mode: UIInstanceMode;
     readonly cache: UICachePolicy;
     readonly modal?: boolean;
@@ -47,6 +48,7 @@ export function createFairyRoute<
     return {
         id: definition.id,
         layer: definition.layer,
+        order: definition.order,
         mode: definition.mode,
         cache: definition.cache,
         modal: definition.modal,

@@ -1,0 +1,86 @@
+{
+  "package_version": 2,
+  "version": "1.0.0",
+  "name": "fairygui-tools",
+  "title": "FairyGUI Tools",
+  "description": "FairyGUI resource synchronization and generated catalog validation for this project.",
+  "main": "./dist/main.js",
+  "author": "NewProject",
+  "editor": ">=3.8.0 <3.9.0",
+  "contributions": {
+    "menu": [
+      {
+        "path": "i18n:menu.develop/FairyGUI",
+        "label": "同步发布资源并生成目录",
+        "message": "sync"
+      },
+      {
+        "path": "i18n:menu.develop/FairyGUI",
+        "label": "校验 FairyGUI 生成物",
+        "message": "validate"
+      },
+      {
+        "path": "i18n:menu.develop/FairyGUI",
+        "label": "显示当前配置",
+        "message": "show-config"
+      },
+      {
+        "path": "i18n:menu.develop/FairyGUI",
+        "label": "创建 FairyGUI Scene 节点",
+        "message": "create-scene-node"
+      },
+      {
+        "path": "i18n:menu.develop/FairyGUI",
+        "label": "刷新 Scene 预览",
+        "message": "refresh-previews"
+      },
+      {
+        "path": "i18n:menu.develop/FairyGUI",
+        "label": "清除 Scene 预览",
+        "message": "clear-previews"
+      }
+    ],
+    "messages": {
+      "sync": {
+        "methods": [
+          "sync"
+        ]
+      },
+      "validate": {
+        "methods": [
+          "validate"
+        ]
+      },
+      "show-config": {
+        "methods": [
+          "showConfig"
+        ]
+      },
+      "create-scene-node": {
+        "methods": [
+          "createSceneNode"
+        ]
+      },
+      "refresh-previews": {
+        "methods": [
+          "refreshPreviews"
+        ]
+      },
+      "clear-previews": {
+        "methods": [
+          "clearPreviews"
+        ]
+      }
+    },
+    "scene": {
+      "script": "./dist/scene.js"
+    },
+    "inspector": {
+      "section": {
+        "node": {
+          "FairySceneNode": "./dist/inspector/fairy-scene-node.js"
+        }
+      }
+    }
+  }
+}

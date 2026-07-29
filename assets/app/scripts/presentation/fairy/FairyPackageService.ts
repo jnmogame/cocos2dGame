@@ -50,6 +50,7 @@ interface PackageRecord {
     package?: UIPackage;
     bundle?: AssetManager.Bundle;
     references: number;
+    resident: boolean;
     ready: boolean;
     destroyed: boolean;
 }
@@ -147,7 +148,7 @@ export class FairyPackageService implements IDisposable {
                 0,
             ),
             resident: records.filter(
-                (record) => record.definition.resident === true,
+                (record) => record.resident,
             ).length,
         };
     }
@@ -185,10 +186,12 @@ export class FairyPackageService implements IDisposable {
             ),
         );
         if (locationConflict) {
-            throw new Error(
-                `FairyGUI package location "${definition.bundle}:${definition.path}" `
-                + `is already registered as "${locationConflict.definition.id}".`,
-            );
+            // Feature routes and Scene-authored nodes may use different
+            // application-side IDs for the same physical package. They share
+            // one record so dependency loading and reference counting remain
+            // centralized. A resident alias promotes the shared record.
+            locationConflict.resident ||= definition.resident === true;
+            return locationConflict;
         }
 
         const record = {
@@ -200,6 +203,7 @@ export class FairyPackageService implements IDisposable {
                 );
             }),
             references: 0,
+            resident: definition.resident === true,
             ready: false,
             destroyed: false,
         } as PackageRecord;
@@ -419,7 +423,7 @@ export class FairyPackageService implements IDisposable {
     private releaseIfUnused(record: PackageRecord): void {
         if (
             record.references > 0
-            || record.definition.resident === true
+            || record.resident
             || !record.package
             || record.destroyed
         ) {

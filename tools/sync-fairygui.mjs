@@ -15,6 +15,7 @@ import {
     relative,
     resolve,
 } from 'node:path';
+import { createHash } from 'node:crypto';
 
 const argv = process.argv.slice(2);
 const cli = parseArguments(argv);
@@ -50,6 +51,10 @@ const screenCatalogPath = join(
     'fairy',
     'FairyScreenCatalog.generated.ts',
 );
+const editorCatalogPath = join(
+    projectRoot,
+    'fairygui.editor.generated.json',
+);
 
 function main() {
     if (!checkOnly) {
@@ -67,14 +72,17 @@ function main() {
     validateDeclarations(packages, declarationRoot);
     const packageCatalog = createPackageCatalog(packages);
     const screenCatalog = createScreenCatalog(packages);
+    const editorCatalog = createEditorCatalog(packages);
 
     if (checkOnly) {
         assertGeneratedFile(packageCatalogPath, packageCatalog);
         assertGeneratedFile(screenCatalogPath, screenCatalog);
+        assertGeneratedFile(editorCatalogPath, editorCatalog);
     } else {
         mkdirSync(dirname(packageCatalogPath), { recursive: true });
         writeFileSync(packageCatalogPath, packageCatalog, 'utf8');
         writeFileSync(screenCatalogPath, screenCatalog, 'utf8');
+        writeFileSync(editorCatalogPath, editorCatalog, 'utf8');
     }
 
     console.log(
@@ -400,6 +408,38 @@ function createScreenCatalog(packages) {
         '    (typeof FAIRY_SCREEN_CATALOG)[TUrl];',
         '',
     ].join('\n');
+}
+
+function createEditorCatalog(packages) {
+    const catalogPackages = packages.map((pkg) => {
+        const packageDirectory = dirname(pkg.path);
+        const inPackageDirectory = (name) => toPosix(
+            packageDirectory === '.'
+                ? name
+                : join(packageDirectory, name),
+        );
+        return {
+            id: pkg.id,
+            name: pkg.name,
+            path: pkg.path,
+            dependencies: pkg.dependencies,
+            components: pkg.components,
+            assets: [
+                `${pkg.path}.bin`,
+                ...pkg.artifacts.map(inPackageDirectory),
+            ],
+        };
+    });
+    const revision = createHash('sha256')
+        .update(JSON.stringify(catalogPackages))
+        .digest('hex')
+        .slice(0, 16);
+    return `${JSON.stringify({
+        schemaVersion: 1,
+        revision,
+        bundle: 'fairy-ui',
+        packages: catalogPackages,
+    }, null, 2)}\n`;
 }
 
 function validateDeclarations(packages, directory) {

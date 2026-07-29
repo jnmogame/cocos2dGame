@@ -37,6 +37,10 @@ import {
     FairyGUIService,
     IFairyGUIService,
 } from '../presentation/fairy/FairyGUIService';
+import {
+    FairySceneRuntime,
+    FairySceneRuntimeRegistry,
+} from '../presentation/fairy/FairySceneRuntime';
 
 export const SERVICE_TOKENS = {
     appScope: createServiceToken<LifetimeScope>('AppScope'),
@@ -178,8 +182,11 @@ export function createAppContext(
                 registry.resolve(SERVICE_TOKENS.logger).child({ service: 'audio' }),
             ))
         ))
-        .registerSingleton(SERVICE_TOKENS.ui, () => (
-            appScope.own(new UIService(uiRoot, appScope))
+        .registerSingleton(SERVICE_TOKENS.ui, (registry) => (
+            appScope.own(new UIService(
+                registry.resolve(SERVICE_TOKENS.fairy),
+                appScope,
+            ))
         ))
         .registerSingleton(SERVICE_TOKENS.sceneFlow, (registry) => (
             appScope.own(new SceneFlowService(
@@ -190,6 +197,10 @@ export function createAppContext(
         ));
 
     const context = new AppContext(services);
+    appScope.own(FairySceneRuntimeRegistry.install(new FairySceneRuntime(
+        context.fairy,
+        context.logger.child({ service: 'fairy-scene' }),
+    )));
     appScope.own(context.performance.registerGauge(
         'assets.records',
         () => context.assets.stats().records,

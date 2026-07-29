@@ -1,5 +1,8 @@
 # Cocos Creator 3.8.8 企业级 2D 游戏架构
 
+团队级架构红线、标准研发流程、评审门禁和 Definition of Done 见
+[当前框架使用规范](docs/当前框架使用规范.md)。
+
 项目的第一、第二阶段及 FairyGUI 工程化阶段均已完成，包含可运行的
 `Boot → Login → Lobby` 示例。
 

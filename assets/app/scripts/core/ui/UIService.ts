@@ -1,14 +1,16 @@
 import {
     BlockInputEvents,
     Node,
-    UITransform,
-    Widget,
 } from 'cc';
 import { LifetimeScope } from '../lifecycle/LifetimeScope';
 import {
+    IUIRenderBridge,
     IUIService,
+    NativeUIHost,
+    NativeUIHostOptions,
     UIHandle,
-    UILayer,
+    normalizeUIOrder,
+    UIRenderMount,
     UIRoute,
     UIView,
 } from './UIContracts';
@@ -18,6 +20,8 @@ interface UIInstance {
     readonly view: UIView<unknown>;
     readonly scope: LifetimeScope;
     readonly handle: ManagedUIHandle<unknown>;
+    readonly renderMount?: UIRenderMount;
+    order: number;
 }
 
 class ManagedUIHandle<TResult> implements UIHandle<TResult> {
@@ -27,6 +31,8 @@ class ManagedUIHandle<TResult> implements UIHandle<TResult> {
 
     public constructor(
         public readonly routeId: string,
+        private readonly readOrder: () => number,
+        private readonly requestOrder: (order: number) => void,
         private readonly requestClose: (result: TResult | undefined) => void,
     ) {
         this.result = new Promise<TResult | undefined>((resolve) => {
@@ -36,6 +42,16 @@ class ManagedUIHandle<TResult> implements UIHandle<TResult> {
 
     public get disposed(): boolean {
         return this._disposed;
+    }
+
+    public get order(): number {
+        return this.readOrder();
+    }
+
+    public setOrder(order: number): void {
+        if (!this._disposed) {
+            this.requestOrder(order);
+        }
     }
 
     public close(result?: TResult): void {
@@ -57,24 +73,69 @@ class ManagedUIHandle<TResult> implements UIHandle<TResult> {
     }
 }
 
+class ManagedNativeUIHost implements NativeUIHost {
+    private _disposed = false;
+
+    public constructor(
+        public readonly node: Node,
+        private readonly mount: UIRenderMount,
+    ) {}
+
+    public get disposed(): boolean {
+        return this._disposed;
+    }
+
+    public get order(): number {
+        return this.mount.order;
+    }
+
+    public bringToFront(): void {
+        if (!this._disposed) {
+            this.mount.bringToFront();
+        }
+    }
+
+    public add(node: Node): void {
+        if (this._disposed) {
+            throw new Error(`Native UI host "${this.node.name}" is disposed.`);
+        }
+        node.setParent(this.node);
+    }
+
+    public setOrder(order: number): void {
+        if (!this._disposed) {
+            this.mount.setOrder(normalizeUIOrder(order));
+        }
+    }
+
+    public dispose(): void {
+        if (this._disposed) {
+            return;
+        }
+        this._disposed = true;
+        this.mount.dispose();
+        if (this.node.isValid) {
+            this.node.destroy();
+        }
+    }
+}
+
 /**
  * Route-based UI stack. Views know only their own nodes; navigation, layers and
  * lifetime are coordinated here.
  */
 export class UIService implements IUIService {
     private readonly routes = new Map<string, UIRoute<unknown, unknown>>();
-    private readonly layers = new Map<UILayer, Node>();
     private readonly instances = new Map<string, UIInstance[]>();
     private readonly stack: UIInstance[] = [];
     private readonly uiScope: LifetimeScope;
     private _disposed = false;
 
     public constructor(
-        private readonly root: Node,
+        private readonly renderBridge: IUIRenderBridge,
         appScope: LifetimeScope,
     ) {
         this.uiScope = appScope.createChild('ui');
-        this.createLayers();
     }
 
     public get disposed(): boolean {
@@ -116,31 +177,43 @@ export class UIService implements IUIService {
                 throw new Error(`UI open for "${routeId}" was cancelled by its owner.`);
             }
 
+            const order = normalizeUIOrder(route.order);
+            let instance!: UIInstance;
             const handle = new ManagedUIHandle<TResult>(
                 route.id,
+                () => instance.order,
+                (nextOrder) => this.setInstanceOrder(instance, nextOrder),
                 (result) => this.closeInstance(instance, result),
             );
-            const instance: UIInstance = {
+            let renderMount: UIRenderMount | undefined;
+            instance = {
                 route: route as UIRoute<unknown, unknown>,
                 view: view as UIView<unknown>,
                 scope,
                 handle: handle as ManagedUIHandle<unknown>,
+                order,
             };
-
-            const layer = this.layers.get(route.layer);
-            if (!layer) {
-                throw new Error(`UI layer "${route.layer}" does not exist.`);
-            }
 
             if (view.mount) {
                 view.mount({
                     layer: route.layer,
-                    node: layer,
+                    order,
                     modal: route.modal ?? false,
                 });
             } else {
-                view.node.setParent(layer);
-                this.setLayerRecursively(view.node, layer.layer);
+                renderMount = scope.own(this.renderBridge.mountNative(
+                    view.node,
+                    {
+                        name: `NativeRoute:${route.id}`,
+                        layer: route.layer,
+                        order,
+                        modal: route.modal ?? false,
+                    },
+                ));
+                instance = {
+                    ...instance,
+                    renderMount,
+                };
             }
             if (route.modal
                 && !view.handlesModalInput
@@ -161,6 +234,29 @@ export class UIService implements IUIService {
             return handle;
         } catch (error: unknown) {
             scope.dispose();
+            throw error;
+        }
+    }
+
+    public createNativeHost(
+        options: NativeUIHostOptions,
+        ownerScope: LifetimeScope,
+    ): NativeUIHost {
+        this.assertActive();
+        const order = normalizeUIOrder(options.order);
+        const node = new Node(options.name ?? `NativeHost:${options.layer}`);
+        try {
+            const mount = this.renderBridge.mountNative(node, {
+                name: options.name ?? node.name,
+                layer: options.layer,
+                order,
+                modal: options.modal ?? false,
+            });
+            return ownerScope.own(new ManagedNativeUIHost(node, mount));
+        } catch (error: unknown) {
+            if (node.isValid) {
+                node.destroy();
+            }
             throw error;
         }
     }
@@ -195,12 +291,6 @@ export class UIService implements IUIService {
         }
         this.routes.clear();
         this.uiScope.dispose();
-        for (const layer of this.layers.values()) {
-            if (layer.isValid) {
-                layer.destroy();
-            }
-        }
-        this.layers.clear();
     }
 
     private closeInstance(instance: UIInstance, result: unknown): void {
@@ -243,50 +333,23 @@ export class UIService implements IUIService {
         if (instance.view.bringToFront) {
             instance.view.bringToFront();
         } else {
-            const siblingCount = instance.view.node.parent?.children.length ?? 1;
-            instance.view.node.setSiblingIndex(Math.max(0, siblingCount - 1));
+            instance.renderMount?.bringToFront();
         }
         instance.view.onFocus?.();
     }
 
+    private setInstanceOrder(instance: UIInstance, order: number): void {
+        const normalized = normalizeUIOrder(order);
+        if (instance.order === normalized) {
+            return;
+        }
+        instance.view.setOrder?.(normalized);
+        instance.renderMount?.setOrder(normalized);
+        instance.order = normalized;
+    }
+
     private blurTop(): void {
         this.stack[this.stack.length - 1]?.view.onBlur?.();
-    }
-
-    private createLayers(): void {
-        const layerNames: readonly UILayer[] = [
-            UILayer.Scene,
-            UILayer.HUD,
-            UILayer.Window,
-            UILayer.Popup,
-            UILayer.Guide,
-            UILayer.Toast,
-            UILayer.Loading,
-            UILayer.System,
-        ];
-        for (const layerName of layerNames) {
-            const layer = new Node(`UILayer:${layerName}`);
-            layer.setParent(this.root);
-            layer.layer = this.root.layer;
-            layer.addComponent(UITransform);
-            const widget = layer.addComponent(Widget);
-            widget.isAlignTop = true;
-            widget.isAlignBottom = true;
-            widget.isAlignLeft = true;
-            widget.isAlignRight = true;
-            widget.top = 0;
-            widget.bottom = 0;
-            widget.left = 0;
-            widget.right = 0;
-            this.layers.set(layerName, layer);
-        }
-    }
-
-    private setLayerRecursively(node: Node, layer: number): void {
-        node.layer = layer;
-        for (const child of node.children) {
-            this.setLayerRecursively(child, layer);
-        }
     }
 
     private destroyView(view: UIView<unknown>): void {
