@@ -1,6 +1,6 @@
 import { JsonAsset } from 'cc';
 import { IAssetService, AssetKey } from '../assets/AssetTypes';
-import { IDisposable } from '../lifecycle/Disposable';
+import { DisposableAction, IDisposable } from '../lifecycle/Disposable';
 import { LifetimeScope } from '../lifecycle/LifetimeScope';
 
 export interface ConfigDefinition<T> {
@@ -14,9 +14,22 @@ export interface ConfigTable<TKey, TRow> {
     readonly byId: ReadonlyMap<TKey, TRow>;
 }
 
+export interface ConfigServiceStats {
+    readonly registered: number;
+    readonly loaded: number;
+    readonly pending: number;
+}
+
+interface ConfigRecord<T> {
+    readonly definition: ConfigDefinition<T>;
+    readonly scope: LifetimeScope;
+    value?: T;
+    loaded: boolean;
+    pending?: Promise<void>;
+}
+
 export class ConfigService implements IDisposable {
-    private readonly definitions = new Map<string, ConfigDefinition<unknown>>();
-    private readonly values = new Map<string, unknown>();
+    private readonly records = new Map<string, ConfigRecord<unknown>>();
     private readonly scope: LifetimeScope;
     private _disposed = false;
 
@@ -31,40 +44,71 @@ export class ConfigService implements IDisposable {
         return this._disposed;
     }
 
-    public register<T>(definition: ConfigDefinition<T>): void {
+    public stats(): ConfigServiceStats {
+        const records = Array.from(this.records.values());
+        return {
+            registered: records.length,
+            loaded: records.filter((record) => record.loaded).length,
+            pending: records.filter((record) => record.pending).length,
+        };
+    }
+
+    public register<T>(
+        definition: ConfigDefinition<T>,
+        ownerScope?: LifetimeScope,
+    ): IDisposable {
         this.assertActive();
-        if (this.definitions.has(definition.id)) {
+        if (!/^[a-z0-9][a-z0-9._/-]{0,127}$/i.test(definition.id)) {
+            throw new Error('Config id contains unsupported characters.');
+        }
+        if (this.records.has(definition.id)) {
             throw new Error(`Config "${definition.id}" is already registered.`);
         }
-        this.definitions.set(definition.id, definition as ConfigDefinition<unknown>);
+        const record: ConfigRecord<T> = {
+            definition,
+            scope: this.scope.createChild(definition.id),
+            loaded: false,
+        };
+        this.records.set(
+            definition.id,
+            record as ConfigRecord<unknown>,
+        );
+        const registration = new DisposableAction(() => {
+            if (this.records.get(definition.id) !== record) {
+                return;
+            }
+            this.records.delete(definition.id);
+            record.scope.dispose();
+        });
+        return ownerScope?.own(registration) ?? registration;
     }
 
     public async load(ids?: readonly string[]): Promise<void> {
         this.assertActive();
         const selected = ids
-            ? ids.map((id) => this.requireDefinition(id))
-            : Array.from(this.definitions.values());
+            ? ids.map((id) => this.requireRecord(id))
+            : Array.from(this.records.values());
 
-        await Promise.all(selected.map(async (definition) => {
-            if (this.values.has(definition.id)) {
-                return;
-            }
-            const handle = await this.assets.acquire(definition.asset, this.scope);
-            const decoded = definition.decode(handle.asset.json);
-            this.values.set(definition.id, deepFreeze(decoded));
-        }));
+        await Promise.all(selected.map((record) => this.loadRecord(record)));
     }
 
     public get<T>(definition: ConfigDefinition<T>): T {
         this.assertActive();
-        if (!this.values.has(definition.id)) {
+        const record = this.records.get(definition.id) as
+            ConfigRecord<T> | undefined;
+        if (!record || record.definition !== definition) {
+            throw new Error(
+                `Config "${definition.id}" is not the registered definition.`,
+            );
+        }
+        if (!record.loaded) {
             throw new Error(`Config "${definition.id}" has not been loaded.`);
         }
-        return this.values.get(definition.id) as T;
+        return record.value as T;
     }
 
     public has(id: string): boolean {
-        return this.values.has(id);
+        return this.records.get(id)?.loaded ?? false;
     }
 
     public dispose(): void {
@@ -72,17 +116,60 @@ export class ConfigService implements IDisposable {
             return;
         }
         this._disposed = true;
-        this.values.clear();
-        this.definitions.clear();
+        this.records.clear();
         this.scope.dispose();
     }
 
-    private requireDefinition(id: string): ConfigDefinition<unknown> {
-        const definition = this.definitions.get(id);
-        if (!definition) {
+    private requireRecord(id: string): ConfigRecord<unknown> {
+        const record = this.records.get(id);
+        if (!record) {
             throw new Error(`Config "${id}" is not registered.`);
         }
-        return definition;
+        return record;
+    }
+
+    private loadRecord(record: ConfigRecord<unknown>): Promise<void> {
+        if (record.loaded) {
+            return Promise.resolve();
+        }
+        if (record.pending) {
+            return record.pending;
+        }
+
+        const loadScope = record.scope.createChild('load');
+        const operation = (async () => {
+            try {
+                const handle = await this.assets.acquire(
+                    record.definition.asset,
+                    loadScope,
+                );
+                const decoded = record.definition.decode(handle.asset.json);
+                if (this.records.get(record.definition.id) !== record) {
+                    throw new Error(
+                        `Config "${record.definition.id}" was unregistered while loading.`,
+                    );
+                }
+                record.value = deepFreeze(decoded);
+                record.loaded = true;
+            } catch (error: unknown) {
+                loadScope.dispose();
+                throw error;
+            }
+        })();
+        record.pending = operation;
+        operation.then(
+            () => {
+                if (record.pending === operation) {
+                    record.pending = undefined;
+                }
+            },
+            () => {
+                if (record.pending === operation) {
+                    record.pending = undefined;
+                }
+            },
+        );
+        return operation;
     }
 
     private assertActive(): void {

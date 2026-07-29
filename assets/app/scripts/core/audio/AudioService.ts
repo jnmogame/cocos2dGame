@@ -31,6 +31,22 @@ export interface AudioServiceStats {
     readonly musicPlaying: boolean;
     readonly effectVoices: number;
     readonly voiceVoices: number;
+    readonly pendingEffectVoices: number;
+    readonly pendingVoiceVoices: number;
+}
+
+export class AudioVoiceLimitError extends Error {
+    public constructor(channel: AudioChannel, limit: number) {
+        super(`Audio channel "${channel}" reached its ${limit}-voice limit.`);
+        this.name = 'AudioVoiceLimitError';
+    }
+}
+
+export class AudioSupersededError extends Error {
+    public constructor() {
+        super('Music playback request was superseded by a newer request.');
+        this.name = 'AudioSupersededError';
+    }
 }
 
 interface PlaybackRecord {
@@ -91,9 +107,13 @@ export class AudioService implements IDisposable {
     ]);
     private readonly effects: PlaybackRecord[] = [];
     private readonly voices: PlaybackRecord[] = [];
+    private readonly pausedByService = new Set<ManagedAudioPlayback>();
     private music?: PlaybackRecord;
     private masterVolume = 1;
     private _disposed = false;
+    private pendingEffectVoices = 0;
+    private pendingVoiceVoices = 0;
+    private musicRequestSequence = 0;
 
     public constructor(
         private readonly root: Node,
@@ -101,7 +121,16 @@ export class AudioService implements IDisposable {
         appScope: LifetimeScope,
         private readonly logger: Logger,
         private maxEffectVoices = 16,
+        private maxVoiceVoices = 4,
     ) {
+        this.maxEffectVoices = normalizeVoiceLimit(
+            maxEffectVoices,
+            'Effect voice limit',
+        );
+        this.maxVoiceVoices = normalizeVoiceLimit(
+            maxVoiceVoices,
+            'Voice voice limit',
+        );
         this.scope = appScope.createChild('audio');
     }
 
@@ -110,19 +139,32 @@ export class AudioService implements IDisposable {
     }
 
     public setMasterVolume(value: number): void {
-        this.masterVolume = clamp01(value);
+        this.masterVolume = normalizeVolume(value);
         this.refreshVolumes();
     }
 
     public setChannelVolume(channel: AudioChannel, value: number): void {
-        this.volumes.set(channel, clamp01(value));
+        this.volumes.set(channel, normalizeVolume(value));
         this.refreshVolumes();
     }
 
     public setMaxEffectVoices(value: number): void {
-        this.maxEffectVoices = Math.max(1, Math.floor(value));
+        this.maxEffectVoices = normalizeVoiceLimit(
+            value,
+            'Effect voice limit',
+        );
         while (this.effects.length > this.maxEffectVoices) {
             this.effects[0]?.playback.stop();
+        }
+    }
+
+    public setMaxVoiceVoices(value: number): void {
+        this.maxVoiceVoices = normalizeVoiceLimit(
+            value,
+            'Voice voice limit',
+        );
+        while (this.voices.length > this.maxVoiceVoices) {
+            this.voices[0]?.playback.stop();
         }
     }
 
@@ -131,6 +173,8 @@ export class AudioService implements IDisposable {
             musicPlaying: this.music?.playback.playing ?? false,
             effectVoices: this.effects.length,
             voiceVoices: this.voices.length,
+            pendingEffectVoices: this.pendingEffectVoices,
+            pendingVoiceVoices: this.pendingVoiceVoices,
         };
     }
 
@@ -140,12 +184,17 @@ export class AudioService implements IDisposable {
         options: AudioPlayOptions = {},
     ): Promise<AudioPlayback> {
         this.assertActive();
+        const requestSequence = ++this.musicRequestSequence;
         const next = await this.createPlayback(
             key,
             AudioChannel.Music,
             ownerScope,
             { ...options, loop: options.loop ?? true },
         );
+        if (requestSequence !== this.musicRequestSequence) {
+            next.playback.stop();
+            throw new AudioSupersededError();
+        }
         this.music?.playback.stop();
         this.music = next;
         next.source.play();
@@ -161,15 +210,33 @@ export class AudioService implements IDisposable {
         while (this.effects.length >= this.maxEffectVoices) {
             this.effects[0]?.playback.stop();
         }
-        const record = await this.createPlayback(
-            key,
-            AudioChannel.Effect,
-            ownerScope,
-            options,
-        );
-        this.effects.push(record);
-        record.source.play();
-        return record.playback;
+        if (this.effects.length + this.pendingEffectVoices
+            >= this.maxEffectVoices) {
+            throw new AudioVoiceLimitError(
+                AudioChannel.Effect,
+                this.maxEffectVoices,
+            );
+        }
+        this.pendingEffectVoices += 1;
+        try {
+            const record = await this.createPlayback(
+                key,
+                AudioChannel.Effect,
+                ownerScope,
+                options,
+            );
+            while (this.effects.length >= this.maxEffectVoices) {
+                this.effects[0]?.playback.stop();
+            }
+            this.effects.push(record);
+            record.source.play();
+            return record.playback;
+        } finally {
+            this.pendingEffectVoices = Math.max(
+                0,
+                this.pendingEffectVoices - 1,
+            );
+        }
     }
 
     public async playVoice(
@@ -178,40 +245,61 @@ export class AudioService implements IDisposable {
         options: AudioPlayOptions = {},
     ): Promise<AudioPlayback> {
         this.assertActive();
-        const record = await this.createPlayback(
-            key,
-            AudioChannel.Voice,
-            ownerScope,
-            options,
-        );
-        this.voices.push(record);
-        record.source.play();
-        return record.playback;
+        while (this.voices.length >= this.maxVoiceVoices) {
+            this.voices[0]?.playback.stop();
+        }
+        if (this.voices.length + this.pendingVoiceVoices
+            >= this.maxVoiceVoices) {
+            throw new AudioVoiceLimitError(
+                AudioChannel.Voice,
+                this.maxVoiceVoices,
+            );
+        }
+        this.pendingVoiceVoices += 1;
+        try {
+            const record = await this.createPlayback(
+                key,
+                AudioChannel.Voice,
+                ownerScope,
+                options,
+            );
+            while (this.voices.length >= this.maxVoiceVoices) {
+                this.voices[0]?.playback.stop();
+            }
+            this.voices.push(record);
+            record.source.play();
+            return record.playback;
+        } finally {
+            this.pendingVoiceVoices = Math.max(
+                0,
+                this.pendingVoiceVoices - 1,
+            );
+        }
     }
 
     public stopMusic(): void {
+        this.musicRequestSequence += 1;
         this.music?.playback.stop();
         this.music = undefined;
     }
 
     public pauseAll(): void {
-        this.music?.playback.pause();
+        this.pauseRecord(this.music);
         for (const effect of this.effects) {
-            effect.playback.pause();
+            this.pauseRecord(effect);
         }
         for (const voice of this.voices) {
-            voice.playback.pause();
+            this.pauseRecord(voice);
         }
     }
 
     public resumeAll(): void {
-        this.music?.playback.resume();
-        for (const effect of this.effects) {
-            effect.playback.resume();
+        for (const playback of Array.from(this.pausedByService)) {
+            if (!playback.disposed) {
+                playback.resume();
+            }
         }
-        for (const voice of this.voices) {
-            voice.playback.resume();
-        }
+        this.pausedByService.clear();
     }
 
     public dispose(): void {
@@ -228,6 +316,9 @@ export class AudioService implements IDisposable {
         }
         this.effects.length = 0;
         this.voices.length = 0;
+        this.pendingEffectVoices = 0;
+        this.pendingVoiceVoices = 0;
+        this.pausedByService.clear();
         this.scope.dispose();
         if (this.root.isValid) {
             this.root.destroyAllChildren();
@@ -253,7 +344,10 @@ export class AudioService implements IDisposable {
             const source = node.addComponent(AudioSource);
             source.clip = clip.asset;
             source.loop = options.loop ?? false;
-            source.volume = this.effectiveVolume(channel, options.volume ?? 1);
+            source.volume = this.effectiveVolume(
+                channel,
+                normalizeVolume(options.volume ?? 1),
+            );
             playbackScope.defer(() => {
                 source.stop();
                 if (node.isValid) {
@@ -272,7 +366,7 @@ export class AudioService implements IDisposable {
                 playback,
                 source,
                 scope: playbackScope,
-                localVolume: options.volume ?? 1,
+                localVolume: normalizeVolume(options.volume ?? 1),
             };
             node.on(AudioSource.EventType.ENDED, playback.stop, playback);
             ownerScope.own(playback);
@@ -288,6 +382,7 @@ export class AudioService implements IDisposable {
     }
 
     private removeRecord(record: PlaybackRecord): void {
+        this.pausedByService.delete(record.playback);
         if (this.music === record) {
             this.music = undefined;
         }
@@ -299,6 +394,14 @@ export class AudioService implements IDisposable {
         if (voiceIndex >= 0) {
             this.voices.splice(voiceIndex, 1);
         }
+    }
+
+    private pauseRecord(record?: PlaybackRecord): void {
+        if (!record?.playback.playing) {
+            return;
+        }
+        this.pausedByService.add(record.playback);
+        record.playback.pause();
     }
 
     private refreshVolumes(): void {
@@ -339,4 +442,18 @@ export class AudioService implements IDisposable {
 
 function clamp01(value: number): number {
     return Math.min(1, Math.max(0, value));
+}
+
+function normalizeVolume(value: number): number {
+    if (!Number.isFinite(value)) {
+        throw new Error('Audio volume must be a finite number.');
+    }
+    return clamp01(value);
+}
+
+function normalizeVoiceLimit(value: number, label: string): number {
+    if (!Number.isInteger(value) || value < 1 || value > 128) {
+        throw new Error(`${label} must be an integer between 1 and 128.`);
+    }
+    return value;
 }

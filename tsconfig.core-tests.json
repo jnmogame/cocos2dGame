@@ -1,0 +1,33 @@
+{
+  "compilerOptions": {
+    "target": "ES2019",
+    "module": "CommonJS",
+    "moduleResolution": "Node",
+    "strict": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "outDir": "./.test-output",
+    "rootDir": ".",
+    "sourceMap": false,
+    "declaration": false,
+    "baseUrl": ".",
+    "paths": {
+      "cc": [
+        "tests/runtime-mocks/cc/index.ts"
+      ],
+      "fairygui-cc": [
+        "tests/runtime-mocks/fairygui-cc/index.ts"
+      ]
+    }
+  },
+  "include": [
+    "tests/asset-service.spec.ts",
+    "tests/core.spec.ts",
+    "tests/fairy-package.spec.ts",
+    "tests/scene-flow.spec.ts",
+    "tests/ui-service.spec.ts",
+    "tests/runtime-mocks/cc/index.ts",
+    "tests/runtime-mocks/fairygui-cc/index.ts"
+  ]
+}

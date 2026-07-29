@@ -61,7 +61,7 @@ interface MountedNativeView {
     readonly layer: FairyLayerRecord;
     readonly wrapper: GComponent;
     readonly node: Node;
-    readonly onChildAdded: (child: Node) => void;
+    readonly layerObserver: NativeLayerObserver;
     bucket: GComponent;
     order: number;
 }
@@ -251,8 +251,10 @@ export class FairyGUIService implements IFairyGUIService {
         this._disposed = true;
 
         this.screenSubscription.dispose();
+        for (const wrapper of Array.from(this.mountedNativeViews.keys())) {
+            this.unmountNative(wrapper);
+        }
         this.mountedViews.clear();
-        this.mountedNativeViews.clear();
         this.layers.clear();
         this.root?.dispose();
         this.root = undefined;
@@ -381,18 +383,17 @@ export class FairyGUIService implements IFairyGUIService {
         bucket.addChild(wrapper);
 
         node.setParent(wrapper.displayListContainer);
-        this.setLayerRecursively(node, this.uiRoot.layer);
-        const onChildAdded = (child: Node) => {
-            this.setLayerRecursively(child, this.uiRoot.layer);
-        };
-        node.on(Node.EventType.CHILD_ADDED, onChildAdded);
+        const layerObserver = new NativeLayerObserver(
+            node,
+            this.uiRoot.layer,
+        );
         this.layoutNativeNode(node, wrapper);
         this.mountedNativeViews.set(wrapper, {
             layer,
             bucket,
             wrapper,
             node,
-            onChildAdded,
+            layerObserver,
             order,
         });
         return new FairyNativeRenderMount(this, wrapper, node, order);
@@ -404,7 +405,7 @@ export class FairyGUIService implements IFairyGUIService {
             return;
         }
         this.mountedNativeViews.delete(wrapper);
-        mounted.node.off(Node.EventType.CHILD_ADDED, mounted.onChildAdded);
+        mounted.layerObserver.dispose();
         wrapper.removeRelation(mounted.bucket, RelationType.Size);
         wrapper.removeFromParent();
         if (mounted.node.isValid
@@ -613,16 +614,55 @@ export class FairyGUIService implements IFairyGUIService {
         }
     }
 
-    private setLayerRecursively(node: Node, layer: number): void {
-        node.layer = layer;
-        for (const child of node.children) {
-            this.setLayerRecursively(child, layer);
-        }
-    }
-
     private assertActive(): void {
         if (this._disposed) {
             throw new Error('FairyGUIService is disposed.');
+        }
+    }
+}
+
+/**
+ * Keeps every current and future descendant of a mounted Creator subtree on
+ * the shared UI layer. Listening on every descendant handles runtime children
+ * added below the root, not just direct children.
+ */
+class NativeLayerObserver implements IDisposable {
+    private readonly listeners = new Map<Node, (child: Node) => void>();
+    private _disposed = false;
+
+    public constructor(root: Node, private readonly layer: number) {
+        this.observe(root);
+    }
+
+    public get disposed(): boolean {
+        return this._disposed;
+    }
+
+    public dispose(): void {
+        if (this._disposed) {
+            return;
+        }
+        this._disposed = true;
+        for (const [node, listener] of this.listeners) {
+            if (node.isValid) {
+                node.off(Node.EventType.CHILD_ADDED, listener);
+            }
+        }
+        this.listeners.clear();
+    }
+
+    private observe(node: Node): void {
+        if (this._disposed || !node.isValid) {
+            return;
+        }
+        node.layer = this.layer;
+        if (!this.listeners.has(node)) {
+            const listener = (child: Node) => this.observe(child);
+            this.listeners.set(node, listener);
+            node.on(Node.EventType.CHILD_ADDED, listener);
+        }
+        for (const child of node.children) {
+            this.observe(child);
         }
     }
 }
@@ -709,6 +749,14 @@ export class FairyUIView<
         this.mounted = true;
     }
 
+    public unmount(): void {
+        if (!this.mounted) {
+            return;
+        }
+        this.service.unmount(this.container);
+        this.mounted = false;
+    }
+
     public get disposed(): boolean {
         return this._disposed;
     }
@@ -760,10 +808,7 @@ export class FairyUIView<
             return;
         }
         this._disposed = true;
-        if (this.mounted) {
-            this.service.unmount(this.container);
-            this.mounted = false;
-        }
+        this.unmount();
         this.container.dispose();
     }
 }

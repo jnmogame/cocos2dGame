@@ -6,9 +6,17 @@
   },
   "scripts": {
     "fairy:sync": "node tools/sync-fairygui.mjs",
-    "fairy:validate": "node tools/sync-fairygui.mjs --check"
+    "fairy:validate": "node tools/sync-fairygui.mjs --check",
+    "fairy:validate:generated": "node tools/sync-fairygui.mjs --check-generated",
+    "typecheck": "tsc --noEmit",
+    "test:core": "node tools/run-core-tests.mjs",
+    "verify:portable": "npm run test:core && npm run fairy:validate:generated",
+    "verify": "npm run typecheck && npm run verify:portable"
   },
   "dependencies": {
     "fairygui-cc": "1.2.2"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
   }
 }

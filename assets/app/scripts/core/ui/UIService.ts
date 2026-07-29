@@ -2,6 +2,7 @@ import {
     BlockInputEvents,
     Node,
 } from 'cc';
+import { DisposableAction, IDisposable } from '../lifecycle/Disposable';
 import { LifetimeScope } from '../lifecycle/LifetimeScope';
 import {
     IUIRenderBridge,
@@ -12,6 +13,7 @@ import {
     normalizeUIOrder,
     UIRenderMount,
     UIRoute,
+    UIServiceStats,
     UIView,
 } from './UIContracts';
 
@@ -23,6 +25,17 @@ interface UIInstance {
     readonly renderMount?: UIRenderMount;
     order: number;
 }
+
+interface CachedUIView {
+    readonly route: UIRoute<unknown, unknown>;
+    readonly view: UIView<unknown>;
+    readonly scope: LifetimeScope;
+}
+
+export type UIServiceErrorHandler = (
+    message: string,
+    error: unknown,
+) => void;
 
 class ManagedUIHandle<TResult> implements UIHandle<TResult> {
     public readonly result: Promise<TResult | undefined>;
@@ -121,19 +134,28 @@ class ManagedNativeUIHost implements NativeUIHost {
 }
 
 /**
- * Route-based UI stack. Views know only their own nodes; navigation, layers and
- * lifetime are coordinated here.
+ * Route-based UI stack with transactional open/close semantics.
+ *
+ * A route is committed to the public stack only after creation and open hooks
+ * succeed. Singleton creation is deduplicated and cached instances are
+ * detached from the render tree instead of being destroyed.
  */
 export class UIService implements IUIService {
     private readonly routes = new Map<string, UIRoute<unknown, unknown>>();
     private readonly instances = new Map<string, UIInstance[]>();
     private readonly stack: UIInstance[] = [];
+    private readonly cachedViews = new Map<string, CachedUIView>();
+    private readonly pendingSingletons = new Map<string, Promise<void>>();
     private readonly uiScope: LifetimeScope;
     private _disposed = false;
 
     public constructor(
         private readonly renderBridge: IUIRenderBridge,
         appScope: LifetimeScope,
+        private readonly onError: UIServiceErrorHandler = (
+            message,
+            error,
+        ) => console.error(message, error),
     ) {
         this.uiScope = appScope.createChild('ui');
     }
@@ -142,12 +164,34 @@ export class UIService implements IUIService {
         return this._disposed;
     }
 
-    public register<TParams, TResult>(route: UIRoute<TParams, TResult>): void {
+    public register<TParams, TResult>(
+        route: UIRoute<TParams, TResult>,
+        ownerScope?: LifetimeScope,
+    ): IDisposable {
         this.assertActive();
         if (this.routes.has(route.id)) {
             throw new Error(`UI route "${route.id}" is already registered.`);
         }
-        this.routes.set(route.id, route as UIRoute<unknown, unknown>);
+        if (route.cache === 'instance' && route.mode !== 'singleton') {
+            throw new Error(
+                `UI route "${route.id}" uses instance caching but is not a singleton.`,
+            );
+        }
+        const registered = route as UIRoute<unknown, unknown>;
+        this.routes.set(route.id, registered);
+        const registration = new DisposableAction(() => {
+            if (this.routes.get(route.id) !== registered) {
+                return;
+            }
+            this.routes.delete(route.id);
+            this.closeRoute(route.id);
+            const cached = this.cachedViews.get(route.id);
+            if (cached) {
+                this.cachedViews.delete(route.id);
+                cached.scope.dispose();
+            }
+        });
+        return ownerScope?.own(registration) ?? registration;
     }
 
     public async open<TParams, TResult>(
@@ -156,86 +200,55 @@ export class UIService implements IUIService {
         ownerScope: LifetimeScope,
     ): Promise<UIHandle<TResult>> {
         this.assertActive();
+        this.assertOwnerActive(routeId, ownerScope);
         const route = this.routes.get(routeId) as UIRoute<TParams, TResult> | undefined;
         if (!route) {
             throw new Error(`UI route "${routeId}" is not registered.`);
         }
 
-        const existing = this.instances.get(routeId)?.[0];
-        if (route.mode === 'singleton' && existing) {
-            existing.view.onRefresh?.(params as unknown);
-            this.focus(existing);
-            return existing.handle as ManagedUIHandle<TResult>;
+        if (route.mode === 'singleton') {
+            const existing = this.instances.get(routeId)?.[0];
+            if (existing) {
+                return this.reuseSingleton(
+                    existing,
+                    params,
+                    ownerScope,
+                ) as UIHandle<TResult>;
+            }
+            const pending = this.pendingSingletons.get(routeId);
+            if (pending) {
+                await pending;
+                this.assertActive();
+                this.assertOwnerActive(routeId, ownerScope);
+                const created = this.instances.get(routeId)?.[0];
+                if (created) {
+                    return this.reuseSingleton(
+                        created,
+                        params,
+                        ownerScope,
+                    ) as UIHandle<TResult>;
+                }
+                // The first owner may have closed the singleton immediately
+                // after creation. Start a fresh transaction for this owner.
+                return this.open(routeId, params, ownerScope);
+            }
         }
 
-        const scope = this.uiScope.createChild(routeId);
-        try {
-            const view = await route.create(scope);
-            scope.defer(() => this.destroyView(view));
-            if (ownerScope.disposed || this._disposed) {
-                scope.dispose();
-                throw new Error(`UI open for "${routeId}" was cancelled by its owner.`);
-            }
-
-            const order = normalizeUIOrder(route.order);
-            let instance!: UIInstance;
-            const handle = new ManagedUIHandle<TResult>(
-                route.id,
-                () => instance.order,
-                (nextOrder) => this.setInstanceOrder(instance, nextOrder),
-                (result) => this.closeInstance(instance, result),
+        const operation = this.createAndOpen(route, params, ownerScope);
+        if (route.mode === 'singleton') {
+            const completion = operation.then(
+                () => undefined,
+                (error: unknown) => {
+                    throw error;
+                },
             );
-            let renderMount: UIRenderMount | undefined;
-            instance = {
-                route: route as UIRoute<unknown, unknown>,
-                view: view as UIView<unknown>,
-                scope,
-                handle: handle as ManagedUIHandle<unknown>,
-                order,
-            };
-
-            if (view.mount) {
-                view.mount({
-                    layer: route.layer,
-                    order,
-                    modal: route.modal ?? false,
-                });
-            } else {
-                renderMount = scope.own(this.renderBridge.mountNative(
-                    view.node,
-                    {
-                        name: `NativeRoute:${route.id}`,
-                        layer: route.layer,
-                        order,
-                        modal: route.modal ?? false,
-                    },
-                ));
-                instance = {
-                    ...instance,
-                    renderMount,
-                };
-            }
-            if (route.modal
-                && !view.handlesModalInput
-                && !view.node.getComponent(BlockInputEvents)) {
-                view.node.addComponent(BlockInputEvents);
-            }
-
-            this.blurTop();
-            const routeInstances = this.instances.get(route.id) ?? [];
-            routeInstances.push(instance);
-            this.instances.set(route.id, routeInstances);
-            this.stack.push(instance);
-
-            view.onCreate?.();
-            view.onOpen?.(params);
-            view.onFocus?.();
-            ownerScope.own(handle);
-            return handle;
-        } catch (error: unknown) {
-            scope.dispose();
-            throw error;
+            this.pendingSingletons.set(routeId, completion);
+            completion.then(
+                () => this.clearPendingSingleton(routeId, completion),
+                () => this.clearPendingSingleton(routeId, completion),
+            );
         }
+        return operation;
     }
 
     public createNativeHost(
@@ -259,6 +272,15 @@ export class UIService implements IUIService {
             }
             throw error;
         }
+    }
+
+    public stats(): UIServiceStats {
+        return {
+            routes: this.routes.size,
+            instances: this.stack.length,
+            cachedInstances: this.cachedViews.size,
+            pendingSingletons: this.pendingSingletons.size,
+        };
     }
 
     public closeTop(result?: unknown): boolean {
@@ -289,8 +311,122 @@ export class UIService implements IUIService {
         for (const instance of Array.from(this.stack).reverse()) {
             this.closeInstance(instance, undefined);
         }
+        for (const cached of this.cachedViews.values()) {
+            cached.scope.dispose();
+        }
+        this.cachedViews.clear();
+        this.pendingSingletons.clear();
         this.routes.clear();
         this.uiScope.dispose();
+    }
+
+    private async createAndOpen<TParams, TResult>(
+        route: UIRoute<TParams, TResult>,
+        params: TParams,
+        ownerScope: LifetimeScope,
+    ): Promise<UIHandle<TResult>> {
+        const cached = route.cache === 'instance'
+            ? this.cachedViews.get(route.id)
+            : undefined;
+        if (cached) {
+            this.cachedViews.delete(route.id);
+        }
+
+        const scope = cached?.scope ?? this.uiScope.createChild(route.id);
+        let view = cached?.view as UIView<TParams> | undefined;
+        const fresh = !view;
+        let renderMount: UIRenderMount | undefined;
+        let instance: UIInstance | undefined;
+        let committed = false;
+
+        try {
+            if (!view) {
+                view = await route.create(scope);
+                const ownedView = view;
+                scope.defer(() => this.destroyView(ownedView));
+            }
+            this.assertActive();
+            this.assertRouteActive(route);
+            this.assertOwnerActive(route.id, ownerScope);
+
+            const order = normalizeUIOrder(route.order);
+            let mutableInstance!: UIInstance;
+            const handle = new ManagedUIHandle<TResult>(
+                route.id,
+                () => mutableInstance.order,
+                (nextOrder) => this.setInstanceOrder(
+                    mutableInstance,
+                    nextOrder,
+                ),
+                (result) => this.closeInstance(mutableInstance, result),
+            );
+
+            if (view.mount) {
+                view.mount({
+                    layer: route.layer,
+                    order,
+                    modal: route.modal ?? false,
+                });
+            } else {
+                renderMount = this.renderBridge.mountNative(view.node, {
+                    name: `NativeRoute:${route.id}`,
+                    layer: route.layer,
+                    order,
+                    modal: route.modal ?? false,
+                });
+            }
+            if (route.modal
+                && !view.handlesModalInput
+                && !view.node.getComponent(BlockInputEvents)) {
+                view.node.addComponent(BlockInputEvents);
+            }
+
+            if (fresh) {
+                view.onCreate?.();
+            }
+            view.onOpen?.(params);
+            this.assertRouteActive(route);
+            this.assertOwnerActive(route.id, ownerScope);
+
+            instance = {
+                route: route as UIRoute<unknown, unknown>,
+                view: view as UIView<unknown>,
+                scope,
+                handle: handle as ManagedUIHandle<unknown>,
+                renderMount,
+                order,
+            };
+            mutableInstance = instance;
+
+            this.blurTop();
+            this.attachInstance(instance);
+            committed = true;
+            view.onFocus?.();
+            this.assertOwnerActive(route.id, ownerScope);
+            ownerScope.own(handle);
+            return handle;
+        } catch (error: unknown) {
+            if (committed && instance) {
+                this.detachInstance(instance);
+            }
+            this.disposeMount(view, renderMount);
+            scope.dispose();
+            instance?.handle.finish(undefined);
+            if (committed) {
+                this.focusTopSafely();
+            }
+            throw error;
+        }
+    }
+
+    private reuseSingleton<TParams>(
+        instance: UIInstance,
+        params: TParams,
+        ownerScope: LifetimeScope,
+    ): ManagedUIHandle<unknown> {
+        instance.view.onRefresh?.(params);
+        this.focus(instance);
+        return ownerScope.own(instance.handle);
     }
 
     private closeInstance(instance: UIInstance, result: unknown): void {
@@ -298,28 +434,65 @@ export class UIService implements IUIService {
             return;
         }
 
-        instance.view.onBlur?.();
-        instance.view.onClose?.();
+        this.invokeHookSafely(
+            `UI route "${instance.route.id}" onBlur failed.`,
+            () => instance.view.onBlur?.(),
+        );
+        this.invokeHookSafely(
+            `UI route "${instance.route.id}" onClose failed.`,
+            () => instance.view.onClose?.(),
+        );
+        this.detachInstance(instance);
 
+        const canCache = !this._disposed
+            && this.routes.get(instance.route.id) === instance.route
+            && instance.route.cache === 'instance'
+            && instance.route.mode === 'singleton'
+            && this.disposeMount(
+                instance.view,
+                instance.renderMount,
+                true,
+            );
+        if (canCache) {
+            this.cachedViews.set(instance.route.id, {
+                route: instance.route,
+                view: instance.view,
+                scope: instance.scope,
+            });
+        } else {
+            this.disposeMount(instance.view, instance.renderMount);
+            instance.scope.dispose();
+        }
+        instance.handle.finish(result);
+        if (!this._disposed) {
+            this.focusTopSafely();
+        }
+    }
+
+    private attachInstance(instance: UIInstance): void {
+        const routeInstances = this.instances.get(instance.route.id) ?? [];
+        routeInstances.push(instance);
+        this.instances.set(instance.route.id, routeInstances);
+        this.stack.push(instance);
+    }
+
+    private detachInstance(instance: UIInstance): void {
         const stackIndex = this.stack.indexOf(instance);
         if (stackIndex >= 0) {
             this.stack.splice(stackIndex, 1);
         }
 
         const routeInstances = this.instances.get(instance.route.id);
-        if (routeInstances) {
-            const routeIndex = routeInstances.indexOf(instance);
-            if (routeIndex >= 0) {
-                routeInstances.splice(routeIndex, 1);
-            }
-            if (routeInstances.length === 0) {
-                this.instances.delete(instance.route.id);
-            }
+        if (!routeInstances) {
+            return;
         }
-
-        instance.scope.dispose();
-        instance.handle.finish(result);
-        this.stack[this.stack.length - 1]?.view.onFocus?.();
+        const routeIndex = routeInstances.indexOf(instance);
+        if (routeIndex >= 0) {
+            routeInstances.splice(routeIndex, 1);
+        }
+        if (routeInstances.length === 0) {
+            this.instances.delete(instance.route.id);
+        }
     }
 
     private focus(instance: UIInstance): void {
@@ -335,7 +508,10 @@ export class UIService implements IUIService {
         } else {
             instance.renderMount?.bringToFront();
         }
-        instance.view.onFocus?.();
+        this.invokeHookSafely(
+            `UI route "${instance.route.id}" onFocus failed.`,
+            () => instance.view.onFocus?.(),
+        );
     }
 
     private setInstanceOrder(instance: UIInstance, order: number): void {
@@ -349,13 +525,112 @@ export class UIService implements IUIService {
     }
 
     private blurTop(): void {
-        this.stack[this.stack.length - 1]?.view.onBlur?.();
+        const top = this.stack[this.stack.length - 1];
+        if (!top) {
+            return;
+        }
+        this.invokeHookSafely(
+            `UI route "${top.route.id}" onBlur failed.`,
+            () => top.view.onBlur?.(),
+        );
+    }
+
+    private focusTopSafely(): void {
+        const top = this.stack[this.stack.length - 1];
+        if (!top) {
+            return;
+        }
+        this.invokeHookSafely(
+            `UI route "${top.route.id}" onFocus failed.`,
+            () => top.view.onFocus?.(),
+        );
+    }
+
+    /**
+     * Returns whether the view is safely detached and can be cached.
+     */
+    private disposeMount(
+        view: UIView<unknown> | undefined,
+        renderMount: UIRenderMount | undefined,
+        forCache = false,
+    ): boolean {
+        let cacheable = true;
+        if (renderMount) {
+            try {
+                renderMount.dispose();
+            } catch (error: unknown) {
+                cacheable = false;
+                this.onError('Failed to dispose native UI render mount.', error);
+            }
+        }
+        if (view?.mount) {
+            if (!view.unmount) {
+                cacheable = false;
+                if (forCache) {
+                    this.onError(
+                        'A cached UI backend implements mount() without unmount().',
+                        new Error('Cached UI view cannot be detached safely.'),
+                    );
+                }
+            } else {
+                try {
+                    view.unmount();
+                } catch (error: unknown) {
+                    cacheable = false;
+                    this.onError('Failed to unmount UI view.', error);
+                }
+            }
+        }
+        return cacheable;
     }
 
     private destroyView(view: UIView<unknown>): void {
-        view.dispose?.();
-        if (view.node.isValid) {
-            view.node.destroy();
+        let disposeError: unknown;
+        try {
+            view.dispose?.();
+        } catch (error: unknown) {
+            disposeError = error;
+        } finally {
+            if (view.node.isValid) {
+                view.node.destroy();
+            }
+        }
+        if (disposeError !== undefined) {
+            throw disposeError;
+        }
+    }
+
+    private invokeHookSafely(message: string, action: () => void): void {
+        try {
+            action();
+        } catch (error: unknown) {
+            this.onError(message, error);
+        }
+    }
+
+    private clearPendingSingleton(
+        routeId: string,
+        operation: Promise<void>,
+    ): void {
+        if (this.pendingSingletons.get(routeId) === operation) {
+            this.pendingSingletons.delete(routeId);
+        }
+    }
+
+    private assertOwnerActive(
+        routeId: string,
+        ownerScope: LifetimeScope,
+    ): void {
+        if (ownerScope.disposed) {
+            throw new Error(`UI open for "${routeId}" was cancelled by its owner.`);
+        }
+    }
+
+    private assertRouteActive(route: UIRoute<unknown, unknown>): void {
+        if (this.routes.get(route.id) !== route) {
+            throw new Error(
+                `UI route "${route.id}" was unregistered while opening.`,
+            );
         }
     }
 

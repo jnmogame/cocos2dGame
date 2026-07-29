@@ -1,5 +1,6 @@
 import {
     ResolutionPolicy,
+    screen,
     sys,
     view,
 } from 'cc';
@@ -38,6 +39,14 @@ export class ScreenAdapter implements IScreenAdapter {
     private _disposed = false;
 
     public constructor(settings: ScreenAdaptationSettings) {
+        if (!Number.isFinite(settings.designWidth)
+            || !Number.isFinite(settings.designHeight)
+            || settings.designWidth <= 0
+            || settings.designHeight <= 0) {
+            throw new Error(
+                'Screen design width and height must be finite positive numbers.',
+            );
+        }
         this.settings = Object.freeze({ ...settings });
         this._current = this.applyResolution();
         view.on('canvas-resize', this.handleCanvasResize, this);
@@ -83,7 +92,12 @@ export class ScreenAdapter implements IScreenAdapter {
             scope.own(subscription);
         }
         if (emitCurrent) {
-            listener(this._current);
+            try {
+                listener(this._current);
+            } catch (error: unknown) {
+                subscription.dispose();
+                throw error;
+            }
         }
         return subscription;
     }
@@ -104,7 +118,7 @@ export class ScreenAdapter implements IScreenAdapter {
     };
 
     private applyResolution(): ScreenSnapshot {
-        const frame = view.getFrameSize();
+        const frame = screen.windowSize;
         const frameWidth = positiveOr(
             frame.width,
             this.settings.designWidth,

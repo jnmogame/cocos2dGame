@@ -5,9 +5,15 @@ import {
     Enum,
 } from 'cc';
 import { EDITOR_NOT_IN_PREVIEW } from 'cc/env';
-import { IDisposable } from '../../core/lifecycle/Disposable';
+import type { GComponent } from 'fairygui-cc';
+import {
+    DisposableAction,
+    IDisposable,
+} from '../../core/lifecycle/Disposable';
+import { LifetimeScope } from '../../core/lifecycle/LifetimeScope';
 import { UILayer } from '../../core/ui/UIContracts';
 import { FairyViewLayout } from './FairyGUIService';
+import { FairyScreen } from './FairyScreen';
 import {
     FairyEditorCatalog,
     FairySceneEditorPreviewService,
@@ -64,6 +70,14 @@ const RUNTIME_LAYOUTS: readonly FairyViewLayout[] = [
     'safe-area',
     'center',
 ];
+
+interface FairyReadySubscription {
+    readonly screen: FairyScreen;
+    readonly listener: (
+        component: GComponent,
+        scope: LifetimeScope,
+    ) => void;
+}
 
 /**
  * Serializable Scene authoring point for a FairyGUI component.
@@ -140,6 +154,11 @@ export class FairySceneNode extends Component implements FairySceneBindingSource
     private runtimeRegistration?: IDisposable;
     private editorPreview?: IDisposable;
     private previewGeneration = 0;
+    private readonly readySubscriptions = new Set<FairyReadySubscription>();
+    private runtimeView?: {
+        readonly component: GComponent;
+        readonly scope: LifetimeScope;
+    };
 
     public onEnable(): void {
         if (EDITOR_NOT_IN_PREVIEW) {
@@ -162,6 +181,51 @@ export class FairySceneNode extends Component implements FairySceneBindingSource
         this.editorPreview = undefined;
         this.runtimeRegistration?.dispose();
         this.runtimeRegistration = undefined;
+    }
+
+    public onDestroy(): void {
+        this.readySubscriptions.clear();
+        this.runtimeView = undefined;
+    }
+
+    /**
+     * Receives the generated component class when this Scene-authored view is
+     * ready. Binder registration and package loading remain automatic.
+     */
+    public onReady<TComponent extends GComponent>(
+        screen: FairyScreen<TComponent>,
+        listener: (
+            component: TComponent,
+            scope: LifetimeScope,
+        ) => void,
+    ): IDisposable {
+        this.assertScreenMatches(screen);
+        const subscription: FairyReadySubscription = {
+            screen,
+            listener: listener as FairyReadySubscription['listener'],
+        };
+        this.readySubscriptions.add(subscription);
+        if (this.runtimeView) {
+            this.notifyReady(subscription, this.runtimeView);
+        }
+        return new DisposableAction(() => {
+            this.readySubscriptions.delete(subscription);
+        });
+    }
+
+    public setFairySceneView(
+        component?: GComponent,
+        scope?: LifetimeScope,
+    ): void {
+        if (!component || !scope) {
+            this.runtimeView = undefined;
+            return;
+        }
+        const runtimeView = { component, scope };
+        this.runtimeView = runtimeView;
+        for (const subscription of this.readySubscriptions) {
+            this.notifyReady(subscription, runtimeView);
+        }
     }
 
     public getFairySceneConfig(): FairySceneNodeConfig {
@@ -237,5 +301,43 @@ export class FairySceneNode extends Component implements FairySceneBindingSource
      */
     public disposeEditorPreviewRuntime(): void {
         FairySceneEditorPreviewService.disposeActive();
+    }
+
+    private assertScreenMatches(screen: FairyScreen): void {
+        if (screen.packageId !== this.packageId
+            || screen.componentName !== this.componentName) {
+            throw new Error(
+                `FairySceneNode "${this.node.name}" selects `
+                + `"${this.packageName}/${this.componentName}", but onReady `
+                + `received "${screen.packageName}/${screen.componentName}".`,
+            );
+        }
+    }
+
+    private notifyReady(
+        subscription: FairyReadySubscription,
+        runtimeView: {
+            readonly component: GComponent;
+            readonly scope: LifetimeScope;
+        },
+    ): void {
+        const componentClass = subscription.screen.componentClass;
+        if (componentClass
+            && !(runtimeView.component instanceof componentClass)) {
+            const runtimeType = Object
+                .getPrototypeOf(runtimeView.component)
+                ?.constructor?.name ?? 'unknown';
+            this.reportFairySceneError(new Error(
+                `Generated FairyGUI component "${subscription.screen.packageName}/`
+                + `${subscription.screen.componentName}" has an unexpected `
+                + `runtime type "${runtimeType}".`,
+            ));
+            return;
+        }
+        try {
+            subscription.listener(runtimeView.component, runtimeView.scope);
+        } catch (error: unknown) {
+            this.reportFairySceneError(error);
+        }
     }
 }

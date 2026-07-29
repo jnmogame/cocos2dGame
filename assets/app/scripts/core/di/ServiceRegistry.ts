@@ -9,6 +9,7 @@ type Factory<T> = (services: ServiceRegistry) => T;
 interface Registration<T> {
     factory?: Factory<T>;
     instance?: T;
+    resolved: boolean;
     resolving: boolean;
 }
 
@@ -31,6 +32,7 @@ export class ServiceRegistry {
         this.assertCanRegister(token);
         this.registrations.set(token.key, {
             instance: value,
+            resolved: true,
             resolving: false,
         });
         return this;
@@ -40,6 +42,7 @@ export class ServiceRegistry {
         this.assertCanRegister(token);
         this.registrations.set(token.key, {
             factory,
+            resolved: false,
             resolving: false,
         });
         return this;
@@ -52,8 +55,8 @@ export class ServiceRegistry {
         }
 
         const typed = registration as Registration<T>;
-        if (typed.instance !== undefined) {
-            return typed.instance;
+        if (typed.resolved) {
+            return typed.instance as T;
         }
         if (!typed.factory) {
             throw new Error(`Service "${token.name}" has no factory.`);
@@ -65,6 +68,7 @@ export class ServiceRegistry {
         typed.resolving = true;
         try {
             typed.instance = typed.factory(this);
+            typed.resolved = true;
             return typed.instance;
         } finally {
             typed.resolving = false;

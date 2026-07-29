@@ -224,13 +224,15 @@ export class FairyPackageService implements IDisposable {
                 return pkg;
             })
             .catch((error: unknown) => {
-                if (record.package) {
-                    this.destroyRecord(record);
-                } else {
-                    this.releaseDescriptionAsset(record);
-                    record.scope.dispose();
-                    if (this.records.get(definition.id) === record) {
-                        this.records.delete(definition.id);
+                if (!record.destroyed) {
+                    if (record.package) {
+                        this.destroyRecord(record);
+                    } else {
+                        this.releaseDescriptionAsset(record);
+                        record.scope.dispose();
+                        if (this.records.get(definition.id) === record) {
+                            this.records.delete(definition.id);
+                        }
                     }
                 }
                 throw error;
@@ -404,15 +406,31 @@ export class FairyPackageService implements IDisposable {
         record: PackageRecord,
         ownerScope: LifetimeScope,
     ): Promise<UIPackage> {
-        const pkg = await record.promise;
-        if (ownerScope.disposed || this._disposed) {
-            this.releaseIfUnused(record);
-            throw new Error(
-                `FairyGUI package acquire for "${record.definition.id}" was cancelled.`,
-            );
-        }
+        // Reserve before awaiting the shared promise. Otherwise a cancelled
+        // waiter can observe zero references and destroy the package before a
+        // concurrent valid waiter resumes.
         record.references += 1;
-        return pkg;
+        let reservationHeld = true;
+        const releaseReservation = () => {
+            if (!reservationHeld) {
+                return;
+            }
+            reservationHeld = false;
+            this.release(record);
+        };
+        try {
+            const pkg = await record.promise;
+            if (ownerScope.disposed || this._disposed) {
+                throw new Error(
+                    `FairyGUI package acquire for "${record.definition.id}" was cancelled.`,
+                );
+            }
+            reservationHeld = false;
+            return pkg;
+        } catch (error: unknown) {
+            releaseReservation();
+            throw error;
+        }
     }
 
     private release(record: PackageRecord): void {

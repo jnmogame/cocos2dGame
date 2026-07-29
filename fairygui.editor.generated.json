@@ -1,6 +1,20 @@
 {
   "schemaVersion": 1,
-  "revision": "4f53cda18c2baa0c",
+  "revision": "e6e71a56af242601",
   "bundle": "fairy-ui",
-  "packages": []
+  "packages": [
+    {
+      "id": "0f94ks39",
+      "name": "MainMenu",
+      "path": "MainMenu",
+      "dependencies": [],
+      "components": [
+        "MainMenu"
+      ],
+      "assets": [
+        "MainMenu.bin",
+        "MainMenu_atlas0.png"
+      ]
+    }
+  ]
 }

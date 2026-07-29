@@ -1,4 +1,4 @@
-import { GComponent, UIPackage } from 'fairygui-cc';
+import type { GComponent } from 'fairygui-cc';
 import { LifetimeScope } from '../../core/lifecycle/LifetimeScope';
 import {
     UICachePolicy,
@@ -11,7 +11,7 @@ import {
     FairyViewLayout,
     IFairyGUIService,
 } from './FairyGUIService';
-import { FairyPackageDefinition } from './FairyPackageService';
+import { FairyScreen } from './FairyScreen';
 
 export interface FairyRouteDefinition<
     TParams,
@@ -23,11 +23,9 @@ export interface FairyRouteDefinition<
     readonly mode: UIInstanceMode;
     readonly cache: UICachePolicy;
     readonly modal?: boolean;
-    readonly package: FairyPackageDefinition;
-    readonly component: string;
+    readonly screen: FairyScreen<TComponent>;
     readonly layout?: FairyViewLayout;
-    readonly userClass?: new () => TComponent;
-    readonly beforeCreate?: (pkg: UIPackage) => void;
+    readonly hooks?: FairyViewHooks<TParams, TComponent>;
     readonly createHooks?: (
         scope: LifetimeScope,
     ) => FairyViewHooks<TParams, TComponent>;
@@ -53,14 +51,14 @@ export function createFairyRoute<
         cache: definition.cache,
         modal: definition.modal,
         create: (scope) => fairy.createView<TParams, TComponent>(
-            definition.package,
-            definition.component,
+            definition.screen.package,
+            definition.screen.componentName,
             scope,
             {
                 layout: definition.layout,
-                userClass: definition.userClass,
-                beforeCreate: definition.beforeCreate,
-                hooks: definition.createHooks?.(scope),
+                userClass: definition.screen.componentClass,
+                beforeCreate: definition.screen.bind,
+                hooks: definition.hooks ?? definition.createHooks?.(scope),
             },
         ),
     };

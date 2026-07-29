@@ -103,28 +103,29 @@ Node onDisable / onDestroy / Scene 卸载
 
 ```json
 {
-  "schemaVersion": 1,
-  "source": "D:/GameUI/Publish",
+  "schemaVersion": 2,
+  "source": "../../SGOLUIProject",
   "entries": ["MainMenu"]
 }
 ```
 
+`source` 指向 FairyGUI 工程根目录，目录内同时包含 `code` 和 `publish`。
 在 FairyGUI Editor 重新发布后，执行菜单“同步发布资源并生成目录”，或执行：
 
 ```powershell
-npm run fairy:sync -- "D:\GameUI\Publish" "MainMenu"
+npm run fairy:sync
 ```
 
 Windows PowerShell 若禁止执行 `npm.ps1`，可使用：
 
 ```powershell
-npm.cmd run fairy:sync -- "D:\GameUI\Publish" "MainMenu"
+npm.cmd run fairy:sync
 ```
 
 也可以直接使用 Node：
 
 ```powershell
-node tools/sync-fairygui.mjs "D:\GameUI\Publish" "MainMenu"
+node tools/sync-fairygui.mjs
 ```
 
 同步会自动完成：
@@ -132,11 +133,10 @@ node tools/sync-fairygui.mjs "D:\GameUI\Publish" "MainMenu"
 - 读取入口 `.bin`；
 - 递归补齐所有 Package 依赖；
 - 复制 `.bin`、图集和声音；
-- 同步 FairyGUI 导出的两个 `.d.ts`；
-- 生成 `FairyPackageCatalog.generated.ts`；
-- 生成 `FairyScreenCatalog.generated.ts`；
+- 同步并规范化 FairyGUI 导出的组件类和 Binder；
+- 生成统一的 `FairyCatalog.generated.ts`；
 - 生成 `fairygui.editor.generated.json`；
-- 校验缺失资源、重复 Package ID、依赖 ID 不一致和循环依赖。
+- 校验缺失资源、重复 Package ID、依赖 ID、组件 URL 和 Binder 注册关系。
 
 不要手工修改上述 generated 文件。Package 或 Component 发生变化后重新同步。
 
@@ -341,7 +341,7 @@ FairyGUI 和原生 Prefab 最终都挂入 `FairyGUIService` 管理的统一显�
 ### 新增 Scene 常驻 UI
 
 1. UI 设计师在 FairyGUI Editor 创建 Package 和导出 Component。
-2. 发布到独立 Publish 目录。
+2. 同时发布资源到 `publish`、生成代码到 `code`。
 3. 程序执行同步，自动补齐依赖和生成目录。
 4. 程序执行校验。
 5. 场景设计师在 Creator 创建 `FairySceneNode`。
@@ -366,6 +366,47 @@ FairyGUI 和原生 Prefab 最终都挂入 `FairyGUIService` 管理的统一显�
 绑定；所有资源继续遵守引用计数。同一个 Package 若仍被 Route 或其他
 `FairySceneNode` 使用，不会提前卸载。
 
+### Scene 脚本访问生成组件
+
+把 Scene 中的 `FairySceneNode` 拖到业务组件属性后，通过同一个生成描述符订阅：
+
+```ts
+import { _decorator, Component } from 'cc';
+import { FAIRY } from '../generated/fairy/FairyCatalog.generated';
+import { FairySceneNode } from '../presentation/fairy';
+
+const { ccclass, property } = _decorator;
+
+@ccclass('MainMenuController')
+export class MainMenuController extends Component {
+    @property(FairySceneNode)
+    private fairyNode!: FairySceneNode;
+
+    private readySubscription?: ReturnType<FairySceneNode['onReady']>;
+
+    protected onLoad(): void {
+        this.readySubscription = this.fairyNode.onReady(
+            FAIRY.MainMenu.MainMenu,
+            (view, scope) => {
+                view.m_startBtn.onClick(this.onStart, this);
+                scope.defer(() => view.m_startBtn.offClick(this.onStart, this));
+            },
+        );
+    }
+
+    protected onDestroy(): void {
+        this.readySubscription?.dispose();
+    }
+
+    private readonly onStart = (): void => {
+        // 调用 Feature UseCase，不在这里加载或销毁 Package。
+    };
+}
+```
+
+`view` 自动推导为 FairyGUI Editor 生成的 `UI_MainMenu`；节点禁用、Scene 切换或
+Package 重新装载时，绑定使用同一生命周期自动清理。
+
 ## 12. 常见问题
 
 ### Component 下拉框为空
@@ -385,7 +426,7 @@ FairyGUI 和原生 Prefab 最终都挂入 `FairyGUIService` 管理的统一显�
 执行：
 
 ```powershell
-npm.cmd run fairy:sync -- "<Publish目录>" "<入口Package>"
+npm.cmd run fairy:sync
 ```
 
 不要手工创建 JSON。

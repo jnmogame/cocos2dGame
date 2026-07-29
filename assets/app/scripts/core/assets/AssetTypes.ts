@@ -44,6 +44,7 @@ export interface IAssetService extends IDisposable {
 
     preload(
         keys: readonly AssetKey<Asset>[],
+        scope: LifetimeScope,
         options?: PreloadOptions,
     ): Promise<void>;
 

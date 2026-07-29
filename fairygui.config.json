@@ -1,5 +1,7 @@
 {
-  "schemaVersion": 1,
-  "source": "FairyGUI/Publish",
-  "entries": []
+  "schemaVersion": 2,
+  "source": "../../SGOLUIProject",
+  "entries": [
+    "MainMenu"
+  ]
 }

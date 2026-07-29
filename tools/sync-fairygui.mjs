@@ -5,6 +5,7 @@ import {
     readFileSync,
     readdirSync,
     statSync,
+    unlinkSync,
     writeFileSync,
 } from 'node:fs';
 import {
@@ -20,105 +21,80 @@ import { createHash } from 'node:crypto';
 const argv = process.argv.slice(2);
 const cli = parseArguments(argv);
 const checkOnly = cli.checkOnly;
-const sourceArg = cli.source;
-const entries = cli.entries;
+const generatedOnly = cli.generatedOnly;
 const projectRoot = process.cwd();
+const syncConfig = readSyncConfig(projectRoot);
+const sourceRoot = resolve(
+    projectRoot,
+    cli.source ?? syncConfig.source,
+);
+const entries = cli.entries.length > 0
+    ? cli.entries
+    : syncConfig.entries;
 const bundleRoot = join(projectRoot, 'assets', 'bundles', 'fairy-ui');
-const declarationRoot = join(
+const generatedRoot = join(
     projectRoot,
     'assets',
     'app',
     'scripts',
     'generated',
     'fairy',
-    'editor',
 );
-const packageCatalogPath = join(
-    projectRoot,
-    'assets',
-    'app',
-    'scripts',
-    'generated',
-    'fairy',
-    'FairyPackageCatalog.generated.ts',
-);
-const screenCatalogPath = join(
-    projectRoot,
-    'assets',
-    'app',
-    'scripts',
-    'generated',
-    'fairy',
-    'FairyScreenCatalog.generated.ts',
-);
+const generatedCodeRoot = join(generatedRoot, 'code');
+const fairyCatalogPath = join(generatedRoot, 'FairyCatalog.generated.ts');
 const editorCatalogPath = join(
     projectRoot,
     'fairygui.editor.generated.json',
 );
 
 function main() {
-    if (!checkOnly) {
-        if (!sourceArg) {
-            fail(
-                'Missing FairyGUI Publish directory. Use positional arguments, '
-                + 'for example: npm run fairy:sync -- "F:/game/Publish" "登录".',
-            );
-        }
-        syncFromPublish(resolve(sourceArg));
+    if (!generatedOnly) {
+        syncFromProject(sourceRoot, checkOnly);
     }
 
     const packages = loadPackages(bundleRoot);
     validateDependencyClosure(packages);
-    validateDeclarations(packages, declarationRoot);
-    const packageCatalog = createPackageCatalog(packages);
-    const screenCatalog = createScreenCatalog(packages);
+    validateUniquePackageNames(packages);
+    const bindings = loadGeneratedBindings(packages, generatedCodeRoot);
+    const fairyCatalog = createFairyCatalog(packages, bindings);
     const editorCatalog = createEditorCatalog(packages);
 
     if (checkOnly) {
-        assertGeneratedFile(packageCatalogPath, packageCatalog);
-        assertGeneratedFile(screenCatalogPath, screenCatalog);
+        assertGeneratedFile(fairyCatalogPath, fairyCatalog);
         assertGeneratedFile(editorCatalogPath, editorCatalog);
     } else {
-        mkdirSync(dirname(packageCatalogPath), { recursive: true });
-        writeFileSync(packageCatalogPath, packageCatalog, 'utf8');
-        writeFileSync(screenCatalogPath, screenCatalog, 'utf8');
+        mkdirSync(dirname(fairyCatalogPath), { recursive: true });
+        writeFileSync(fairyCatalogPath, fairyCatalog, 'utf8');
         writeFileSync(editorCatalogPath, editorCatalog, 'utf8');
     }
 
     console.log(
-        `FairyGUI ${checkOnly ? 'validation' : 'sync'} passed: `
-        + `${packages.length} packages, ${countDependencies(packages)} dependency edges.`,
+        `FairyGUI ${generatedOnly
+            ? 'offline generated validation'
+            : checkOnly ? 'validation' : 'sync'} passed: `
+        + `${packages.length} packages, ${countDependencies(packages)} dependency edges, `
+        + `${countGeneratedComponents(bindings)} generated components.`,
     );
 }
 
-function syncFromPublish(publishRoot) {
+function syncFromProject(uiProjectRoot, validateOnly) {
+    const publishRoot = join(uiProjectRoot, 'publish');
+    const codeRoot = join(uiProjectRoot, 'code');
     const sourceBundle = resolveSourceBundle(publishRoot);
-    const sourceDeclarations = resolveSourceDeclarations(publishRoot);
     const sourcePackages = loadPackages(sourceBundle);
     const selected = selectPackageClosure(sourcePackages, entries);
     validateDependencyClosure(selected);
+    validateUniquePackageNames(selected);
 
-    mkdirSync(bundleRoot, { recursive: true });
-    for (const pkg of selected) {
-        copyPackageArtifacts(pkg, sourceBundle, bundleRoot);
+    const packageFiles = collectPackageArtifacts(selected, sourceBundle);
+    const generatedFiles = collectGeneratedCode(selected, codeRoot);
+    if (validateOnly) {
+        assertManagedFiles(bundleRoot, packageFiles);
+        assertManagedFiles(generatedCodeRoot, generatedFiles);
+        return;
     }
-
-    mkdirSync(declarationRoot, { recursive: true });
-    const declarationFiles = readdirSync(sourceDeclarations)
-        .filter((name) => (
-            /^GComponentGen_.*\.d\.ts$/u.test(name)
-            || /^FairyGUIGen_.*\.d\.ts$/u.test(name)
-        ))
-        .sort();
-    if (declarationFiles.length === 0) {
-        fail(`No FairyGUI declaration files found in ${sourceDeclarations}`);
-    }
-    for (const name of declarationFiles) {
-        copyFileSync(
-            join(sourceDeclarations, name),
-            join(declarationRoot, name),
-        );
-    }
+    syncManagedFiles(bundleRoot, packageFiles);
+    syncManagedFiles(generatedCodeRoot, generatedFiles);
 }
 
 function resolveSourceBundle(publishRoot) {
@@ -133,20 +109,6 @@ function resolveSourceBundle(publishRoot) {
     ));
     if (!result) {
         fail(`Cannot find FairyGUI .bin files under ${publishRoot}`);
-    }
-    return result;
-}
-
-function resolveSourceDeclarations(publishRoot) {
-    const candidates = [
-        join(publishRoot, 'assets', 'script', 'declare'),
-        join(publishRoot, 'script', 'declare'),
-    ];
-    const result = candidates.find((candidate) => (
-        existsSync(candidate) && statSync(candidate).isDirectory()
-    ));
-    if (!result) {
-        fail(`Cannot find FairyGUI declaration directory under ${publishRoot}`);
     }
     return result;
 }
@@ -201,13 +163,17 @@ function parsePackage(file, root) {
         for (let index = 0; index < count; index += 1) {
             const nextPosition = reader.readInt() + reader.position;
             const type = reader.readByte();
-            reader.readS();
+            const itemId = reader.readS();
             const itemName = reader.readS();
             reader.readS();
             const artifact = reader.readS();
             const exported = reader.readByte() === 1;
-            if (type === 3 && exported && itemName) {
-                components.push(itemName);
+            if (type === 3 && exported && itemId && itemName) {
+                components.push({
+                    id: itemId,
+                    name: itemName,
+                    url: `ui://${id}${itemId}`,
+                });
             }
             if (artifact && [2, 4, 7].includes(type)) {
                 artifacts.push(`${basename(file, '.bin')}_${basename(artifact)}`);
@@ -224,9 +190,12 @@ function parsePackage(file, root) {
         version,
         dependencies,
         artifacts: Array.from(new Set(artifacts)),
-        components: Array.from(new Set(components)).sort(
-            (left, right) => left.localeCompare(right, 'zh-CN'),
-        ),
+        components: Array.from(
+            new Map(components.map((component) => [
+                component.id,
+                component,
+            ])).values(),
+        ).sort((left, right) => left.name.localeCompare(right.name, 'zh-CN')),
         path: toPosix(relative(root, file)).replace(/\.bin$/u, ''),
     };
 }
@@ -278,24 +247,197 @@ function selectPackageClosure(packages, selectedEntries) {
     return Array.from(selected.values());
 }
 
-function copyPackageArtifacts(pkg, sourceRoot, destinationRoot) {
+function collectPackageArtifacts(packages, sourceRoot) {
+    return packages.flatMap((pkg) => packageArtifactFiles(pkg, sourceRoot));
+}
+
+function packageArtifactFiles(pkg, sourceRoot) {
     const sourceDirectory = dirname(pkg.file);
     const packageFileName = basename(pkg.file, '.bin');
     const relativeDirectory = relative(sourceRoot, sourceDirectory);
-    const destinationDirectory = join(destinationRoot, relativeDirectory);
-    mkdirSync(destinationDirectory, { recursive: true });
-
     const artifacts = [`${packageFileName}.bin`, ...pkg.artifacts];
-    for (const artifact of artifacts) {
+    return artifacts.map((artifact) => {
         const source = join(sourceDirectory, artifact);
         if (!existsSync(source)) {
             fail(`Package "${pkg.name}" references missing artifact "${source}".`);
         }
-        copyFileSync(
+        return {
             source,
-            join(destinationDirectory, artifact),
+            relativePath: toPosix(join(relativeDirectory, artifact)),
+        };
+    });
+}
+
+function collectGeneratedCode(packages, sourceRoot) {
+    if (!existsSync(sourceRoot) || !statSync(sourceRoot).isDirectory()) {
+        fail(`Cannot find FairyGUI generated code directory: ${sourceRoot}`);
+    }
+    const files = [];
+    for (const pkg of packages) {
+        if (pkg.components.length === 0) {
+            continue;
+        }
+        const packageCodeRoot = findPackageCodeDirectory(sourceRoot, pkg);
+        if (!packageCodeRoot) {
+            fail(
+                `Package "${pkg.name}" exports ${pkg.components.length} component(s) `
+                + `but has no generated code directory under ${sourceRoot}.`,
+            );
+        }
+        const packageFiles = walkFiles(packageCodeRoot)
+            .filter((file) => extname(file) === '.ts')
+            .sort()
+            .map((file) => ({
+                content: normalizeGeneratedCode(
+                    readFileSync(file, 'utf8'),
+                    file,
+                ),
+                relativePath: toPosix(join(
+                    pkg.path,
+                    relative(packageCodeRoot, file),
+                )),
+            }));
+        if (packageFiles.length === 0) {
+            fail(`Generated code directory is empty: ${packageCodeRoot}`);
+        }
+        parseGeneratedBinding(pkg, packageFiles, packageCodeRoot);
+        files.push(...packageFiles);
+    }
+    return files;
+}
+
+function findPackageCodeDirectory(root, pkg) {
+    const candidates = Array.from(new Set([
+        join(root, pkg.name),
+        join(root, basename(pkg.path)),
+    ]));
+    return candidates.find((candidate) => (
+        existsSync(candidate) && statSync(candidate).isDirectory()
+    ));
+}
+
+function normalizeGeneratedCode(content, file) {
+    let result = content.replaceAll('\r\n', '\n');
+    if (/\bfgui\./u.test(result)
+        && !/from\s+['"]fairygui-cc['"]/u.test(result)) {
+        const importLine = "import * as fgui from 'fairygui-cc';\n";
+        const commentEnd = result.startsWith('/**')
+            ? result.indexOf('**/')
+            : -1;
+        if (commentEnd >= 0) {
+            const insertion = commentEnd + 3;
+            result = `${result.slice(0, insertion)}\n\n`
+                + `${importLine}\n`
+                + result.slice(insertion).replace(/^\s*/u, '');
+        } else {
+            result = `${importLine}\n${result}`;
+        }
+    }
+    result = result.replace(
+        /^(\s*(?:public|protected|private)\s+[A-Za-z_$][\w$]*)(\s*):\s*(fgui\.[^=;]+;)\s*$/gmu,
+        '$1!$2: $3',
+    );
+    if (/\bfgui\./u.test(result)
+        && !/from\s+['"]fairygui-cc['"]/u.test(result)) {
+        fail(`Cannot normalize FairyGUI module import in ${file}`);
+    }
+    return `${result.trimEnd()}\n`;
+}
+
+function syncManagedFiles(root, files) {
+    mkdirSync(root, { recursive: true });
+    const desired = new Set();
+    for (const file of files) {
+        const relativePath = normalizeManagedPath(file.relativePath);
+        desired.add(relativePath);
+        const destination = join(root, ...relativePath.split('/'));
+        mkdirSync(dirname(destination), { recursive: true });
+        if (typeof file.content === 'string') {
+            writeFileSync(destination, file.content, 'utf8');
+        } else {
+            copyFileSync(file.source, destination);
+        }
+    }
+
+    for (const file of walkFiles(root)) {
+        const relativePath = toPosix(relative(root, file));
+        if (relativePath === '.gitkeep'
+            || desired.has(relativePath)
+            || isMetaForDesiredPath(relativePath, desired)) {
+            continue;
+        }
+        unlinkSync(file);
+    }
+}
+
+function assertManagedFiles(root, files) {
+    if (!existsSync(root) || !statSync(root).isDirectory()) {
+        fail(
+            `FairyGUI generated directory does not exist: ${root}. `
+            + 'Run npm run fairy:sync.',
         );
     }
+    const desired = new Set();
+    for (const file of files) {
+        const relativePath = normalizeManagedPath(file.relativePath);
+        desired.add(relativePath);
+        const destination = join(root, ...relativePath.split('/'));
+        if (!existsSync(destination) || !statSync(destination).isFile()) {
+            fail(
+                `FairyGUI generated file is missing: ${destination}. `
+                + 'Run npm run fairy:sync.',
+            );
+        }
+        const expected = typeof file.content === 'string'
+            ? Buffer.from(file.content, 'utf8')
+            : readFileSync(file.source);
+        if (!readFileSync(destination).equals(expected)) {
+            fail(
+                `FairyGUI generated file is stale: ${destination}. `
+                + 'Run npm run fairy:sync.',
+            );
+        }
+    }
+
+    for (const file of walkFiles(root)) {
+        const relativePath = toPosix(relative(root, file));
+        if (relativePath === '.gitkeep'
+            || desired.has(relativePath)
+            || isMetaForDesiredPath(relativePath, desired)) {
+            continue;
+        }
+        fail(
+            `Unexpected stale FairyGUI generated file: ${file}. `
+            + 'Run npm run fairy:sync.',
+        );
+    }
+}
+
+function normalizeManagedPath(path) {
+    const normalized = toPosix(path).replace(/^\.\/+/u, '');
+    if (!normalized
+        || normalized === '..'
+        || normalized.startsWith('../')
+        || normalized.includes('/../')) {
+        fail(`Managed FairyGUI output path escapes its root: ${path}`);
+    }
+    return normalized;
+}
+
+function isMetaForDesiredPath(path, desired) {
+    if (!path.endsWith('.meta')) {
+        return false;
+    }
+    const owner = path.slice(0, -'.meta'.length);
+    if (desired.has(owner)) {
+        return true;
+    }
+    for (const desiredPath of desired) {
+        if (desiredPath.startsWith(`${owner}/`)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 function validateDependencyClosure(packages) {
@@ -336,6 +478,21 @@ function validateDependencyClosure(packages) {
     assertNoCycles(packages, byId);
 }
 
+function validateUniquePackageNames(packages) {
+    const names = new Map();
+    for (const pkg of packages) {
+        const existing = names.get(pkg.name);
+        if (existing) {
+            fail(
+                `FairyGUI Package name "${pkg.name}" is duplicated at `
+                + `"${existing.path}" and "${pkg.path}". Package names must be `
+                + 'unique for the generated FAIRY catalog.',
+            );
+        }
+        names.set(pkg.name, pkg);
+    }
+}
+
 function assertNoCycles(packages, byId) {
     const visiting = new Set();
     const visited = new Set();
@@ -358,56 +515,243 @@ function assertNoCycles(packages, byId) {
     }
 }
 
-function createPackageCatalog(packages) {
-    const packageLines = packages.map((pkg) => (
-        `    ${JSON.stringify(pkg.name)}: {\n`
-        + `        id: ${JSON.stringify(pkg.id)},\n`
-        + `        path: ${JSON.stringify(pkg.path)},\n`
-        + `        dependencies: ${JSON.stringify(pkg.dependencies)},\n`
-        + '    },'
-    ));
+function loadGeneratedBindings(packages, root) {
+    const result = new Map();
+    for (const pkg of packages) {
+        if (pkg.components.length === 0) {
+            continue;
+        }
+        const packageRoot = join(root, ...pkg.path.split('/'));
+        if (!existsSync(packageRoot) || !statSync(packageRoot).isDirectory()) {
+            fail(
+                `Package "${pkg.name}" has no synchronized generated code at `
+                + `${packageRoot}. Run npm run fairy:sync.`,
+            );
+        }
+        const files = walkFiles(packageRoot)
+            .filter((file) => extname(file) === '.ts')
+            .sort()
+            .map((file) => ({
+                content: readFileSync(file, 'utf8'),
+                relativePath: toPosix(relative(root, file)),
+            }));
+        result.set(pkg.id, parseGeneratedBinding(pkg, files, packageRoot));
+    }
+    return result;
+}
+
+function parseGeneratedBinding(pkg, files, location) {
+    const generatedComponents = new Map();
+    const binderCandidates = [];
+    for (const file of files) {
+        const classMatch = file.content.match(
+            /export\s+default\s+class\s+([A-Za-z_$][\w$]*)\s+extends\s+fgui\.[A-Za-z_$][\w$]*/u,
+        );
+        const urlMatch = file.content.match(
+            /static\s+URL\s*:\s*string\s*=\s*["']([^"']+)["']/u,
+        );
+        const createMatch = file.content.match(
+            /fgui\.UIPackage\.createObject\(\s*["']([^"']+)["']\s*,\s*["']([^"']+)["']\s*\)/u,
+        );
+        if (classMatch && urlMatch && createMatch) {
+            if (createMatch[1] !== pkg.name) {
+                fail(
+                    `Generated class "${classMatch[1]}" creates package `
+                    + `"${createMatch[1]}" instead of "${pkg.name}" in ${location}.`,
+                );
+            }
+            if (generatedComponents.has(createMatch[2])) {
+                fail(
+                    `Duplicate generated component "${pkg.name}/`
+                    + `${createMatch[2]}" in ${location}.`,
+                );
+            }
+            generatedComponents.set(createMatch[2], {
+                className: classMatch[1],
+                componentName: createMatch[2],
+                relativePath: file.relativePath,
+                url: urlMatch[1],
+            });
+        }
+
+        if (/fgui\.UIObjectFactory\.setExtension/u.test(file.content)) {
+            const binderClass = file.content.match(
+                /export\s+default\s+class\s+([A-Za-z_$][\w$]*Binder)\b/u,
+            );
+            if (!binderClass) {
+                fail(`Cannot find Binder class declaration in ${file.relativePath}.`);
+            }
+            const registrations = new Set();
+            const expression =
+                /setExtension\(\s*([A-Za-z_$][\w$]*)\.URL\s*,\s*\1\s*\)/gu;
+            for (const match of file.content.matchAll(expression)) {
+                registrations.add(match[1]);
+            }
+            binderCandidates.push({
+                className: binderClass[1],
+                registrations,
+                relativePath: file.relativePath,
+            });
+        }
+    }
+
+    if (binderCandidates.length !== 1) {
+        fail(
+            `Package "${pkg.name}" must contain exactly one generated Binder; `
+            + `received ${binderCandidates.length} in ${location}.`,
+        );
+    }
+    const binder = binderCandidates[0];
+    for (const component of pkg.components) {
+        const generated = generatedComponents.get(component.name);
+        if (!generated) {
+            fail(
+                `FairyGUI component "${pkg.name}/${component.name}" exists in `
+                + '.bin but has no generated UI class.',
+            );
+        }
+        if (generated.url !== component.url) {
+            fail(
+                `Generated URL mismatch for "${pkg.name}/${component.name}": `
+                + `expected "${component.url}", received "${generated.url}".`,
+            );
+        }
+        if (!binder.registrations.has(generated.className)) {
+            fail(
+                `Binder "${binder.className}" does not register generated class `
+                + `"${generated.className}".`,
+            );
+        }
+    }
+    return {
+        binder,
+        components: generatedComponents,
+    };
+}
+
+function createFairyCatalog(packages, bindings) {
+    const packageIndexById = new Map(
+        packages.map((pkg, index) => [pkg.id, index]),
+    );
+    const imports = [
+        'import {',
+        '    bindFairyOnce,',
+        '    defineFairyScreen,',
+        "} from '../../presentation/fairy/FairyScreen';",
+        'import {',
+        '    defineFairyPackage,',
+        "} from '../../presentation/fairy/FairyPackageService';",
+    ];
+
+    for (let packageIndex = 0; packageIndex < packages.length; packageIndex += 1) {
+        const binding = bindings.get(packages[packageIndex].id);
+        if (!binding) {
+            continue;
+        }
+        imports.push(
+            `import BINDER_${packageIndex} from `
+            + `${JSON.stringify(toGeneratedImport(binding.binder.relativePath))};`,
+        );
+        let componentIndex = 0;
+        for (const component of packages[packageIndex].components) {
+            const generated = binding.components.get(component.name);
+            imports.push(
+                `import COMPONENT_${packageIndex}_${componentIndex} from `
+                + `${JSON.stringify(toGeneratedImport(generated.relativePath))};`,
+            );
+            componentIndex += 1;
+        }
+    }
+
+    const definitions = [];
+    for (let packageIndex = 0; packageIndex < packages.length; packageIndex += 1) {
+        const pkg = packages[packageIndex];
+        definitions.push(
+            `const PACKAGE_${packageIndex} = defineFairyPackage({`,
+            `    id: ${JSON.stringify(`fairy:generated:${pkg.id}`)},`,
+            "    bundle: 'fairy-ui',",
+            `    path: ${JSON.stringify(pkg.path)},`,
+            '});',
+            '',
+        );
+    }
+    for (let packageIndex = 0; packageIndex < packages.length; packageIndex += 1) {
+        const pkg = packages[packageIndex];
+        const dependencyBinders = pkg.dependencies.map((dependency) => {
+            const dependencyIndex = packageIndexById.get(dependency.id);
+            if (dependencyIndex === undefined) {
+                fail(
+                    `Cannot generate Binder closure for missing package `
+                    + `"${dependency.name}" (${dependency.id}).`,
+                );
+            }
+            return `    BIND_${dependencyIndex}();`;
+        });
+        const ownBinder = bindings.has(pkg.id)
+            ? [`    BINDER_${packageIndex}.bindAll();`]
+            : [];
+        definitions.push(
+            `const BIND_${packageIndex} = bindFairyOnce(() => {`,
+            ...dependencyBinders,
+            ...ownBinder,
+            '});',
+            '',
+        );
+    }
+
+    const catalogLines = ['export const FAIRY = {'];
+    const indexLines = ['export const FAIRY_SCREEN_INDEX = {'];
+    for (let packageIndex = 0; packageIndex < packages.length; packageIndex += 1) {
+        const pkg = packages[packageIndex];
+        const binding = bindings.get(pkg.id);
+        catalogLines.push(`    ${JSON.stringify(pkg.name)}: {`);
+        let componentIndex = 0;
+        for (const component of pkg.components) {
+            const generated = binding?.components.get(component.name);
+            catalogLines.push(
+                `        ${JSON.stringify(component.name)}: defineFairyScreen({`,
+                `            package: PACKAGE_${packageIndex},`,
+                `            packageId: ${JSON.stringify(pkg.id)},`,
+                `            packageName: ${JSON.stringify(pkg.name)},`,
+                `            componentName: ${JSON.stringify(component.name)},`,
+                `            url: ${JSON.stringify(component.url)},`,
+            );
+            if (generated) {
+                catalogLines.push(
+                    `            componentClass: COMPONENT_${packageIndex}_${componentIndex},`,
+                );
+            }
+            catalogLines.push(
+                `            bind: BIND_${packageIndex},`,
+                '        }),',
+            );
+            indexLines.push(
+                `    ${JSON.stringify(`${pkg.id}/${component.name}`)}: `
+                + `FAIRY[${JSON.stringify(pkg.name)}]`
+                + `[${JSON.stringify(component.name)}],`,
+            );
+            componentIndex += 1;
+        }
+        catalogLines.push('    },');
+    }
+    catalogLines.push('} as const;', '');
+    indexLines.push('} as const;', '');
+
     return [
         '// This file is generated by tools/sync-fairygui.mjs. Do not edit.',
         '',
-        'export const FAIRY_PACKAGE_CATALOG = {',
-        ...packageLines,
-        '} as const;',
+        ...imports,
         '',
-        'export type FairyPackageName = keyof typeof FAIRY_PACKAGE_CATALOG;',
+        ...definitions,
+        ...catalogLines,
+        ...indexLines,
+        'export type FairyCatalog = typeof FAIRY;',
         '',
     ].join('\n');
 }
 
-function createScreenCatalog(packages) {
-    const screens = packages.flatMap((pkg) => (
-        pkg.components.map((componentName) => ({
-            url: `ui://${pkg.name}/${componentName}`,
-            packageId: pkg.id,
-            packageName: pkg.name,
-            packagePath: pkg.path,
-            componentName,
-        }))
-    )).sort((left, right) => left.url.localeCompare(right.url, 'zh-CN'));
-    const screenLines = screens.map((screen) => (
-        `    ${JSON.stringify(screen.url)}: {\n`
-        + `        packageId: ${JSON.stringify(screen.packageId)},\n`
-        + `        packageName: ${JSON.stringify(screen.packageName)},\n`
-        + `        packagePath: ${JSON.stringify(screen.packagePath)},\n`
-        + `        componentName: ${JSON.stringify(screen.componentName)},\n`
-        + '    },'
-    ));
-    return [
-        '// This file is generated by tools/sync-fairygui.mjs. Do not edit.',
-        '',
-        'export const FAIRY_SCREEN_CATALOG = {',
-        ...screenLines,
-        '} as const;',
-        '',
-        'export type FairyScreenUrl = keyof typeof FAIRY_SCREEN_CATALOG;',
-        'export type FairyScreenDefinition<TUrl extends FairyScreenUrl> =',
-        '    (typeof FAIRY_SCREEN_CATALOG)[TUrl];',
-        '',
-    ].join('\n');
+function toGeneratedImport(relativePath) {
+    return `./code/${toPosix(relativePath).replace(/\.ts$/u, '')}`;
 }
 
 function createEditorCatalog(packages) {
@@ -423,7 +767,7 @@ function createEditorCatalog(packages) {
             name: pkg.name,
             path: pkg.path,
             dependencies: pkg.dependencies,
-            components: pkg.components,
+            components: pkg.components.map((component) => component.name),
             assets: [
                 `${pkg.path}.bin`,
                 ...pkg.artifacts.map(inPackageDirectory),
@@ -442,33 +786,6 @@ function createEditorCatalog(packages) {
     }, null, 2)}\n`;
 }
 
-function validateDeclarations(packages, directory) {
-    const files = readdirSync(directory)
-        .filter((name) => /^GComponentGen_.*\.d\.ts$/u.test(name));
-    if (packages.length > 0 && files.length === 0) {
-        fail(`No GComponentGen declaration found in ${directory}`);
-    }
-    const declaredUrls = new Set();
-    const expression = /"ui:\/\/([^/"]+)\/([^"]+)"/gu;
-    for (const file of files) {
-        const content = readFileSync(join(directory, file), 'utf8');
-        for (const match of content.matchAll(expression)) {
-            declaredUrls.add(`ui://${match[1]}/${match[2]}`);
-        }
-    }
-    for (const pkg of packages) {
-        for (const component of pkg.components) {
-            const url = `ui://${pkg.name}/${component}`;
-            if (!declaredUrls.has(url)) {
-                fail(
-                    `FairyGUI component "${url}" exists in .bin but is missing `
-                    + 'from GComponentGen declaration.',
-                );
-            }
-        }
-    }
-}
-
 function assertGeneratedFile(path, expected) {
     if (!existsSync(path)) {
         fail(`Generated catalog does not exist: ${path}`);
@@ -476,7 +793,7 @@ function assertGeneratedFile(path, expected) {
     if (readFileSync(path, 'utf8') !== expected) {
         fail(
             `FairyGUI generated catalog is stale: ${path}. `
-            + 'Run npm run fairy:sync with the Publish source.',
+            + 'Run npm run fairy:sync.',
         );
     }
 }
@@ -513,8 +830,47 @@ function countDependencies(packages) {
     );
 }
 
+function countGeneratedComponents(bindings) {
+    let count = 0;
+    for (const binding of bindings.values()) {
+        count += binding.components.size;
+    }
+    return count;
+}
+
+function readSyncConfig(root) {
+    const path = join(root, 'fairygui.config.json');
+    if (!existsSync(path)) {
+        fail(`Missing FairyGUI configuration: ${path}`);
+    }
+    let config;
+    try {
+        config = JSON.parse(readFileSync(path, 'utf8'));
+    } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        fail(`Invalid FairyGUI configuration "${path}": ${reason}`);
+    }
+    if (config.schemaVersion !== 2) {
+        fail('fairygui.config.json schemaVersion must be 2.');
+    }
+    if (typeof config.source !== 'string' || !config.source.trim()) {
+        fail('fairygui.config.json must contain a non-empty source.');
+    }
+    if (!Array.isArray(config.entries)
+        || config.entries.some((entry) => (
+            typeof entry !== 'string' || !entry.trim()
+        ))) {
+        fail('fairygui.config.json entries must be non-empty strings.');
+    }
+    return {
+        source: config.source,
+        entries: config.entries,
+    };
+}
+
 function parseArguments(args) {
     let check = false;
+    let generatedOnly = false;
     let source;
     const namedEntries = [];
     const positional = [];
@@ -522,6 +878,9 @@ function parseArguments(args) {
         const argument = args[index];
         if (argument === '--check') {
             check = true;
+        } else if (argument === '--check-generated') {
+            check = true;
+            generatedOnly = true;
         } else if (argument === '--source' || argument === '--entry') {
             const value = args[index + 1];
             if (!value || value.startsWith('--')) {
@@ -543,6 +902,7 @@ function parseArguments(args) {
     source ??= positional.shift();
     return {
         checkOnly: check,
+        generatedOnly,
         source,
         entries: [...namedEntries, ...positional],
     };

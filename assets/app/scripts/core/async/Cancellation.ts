@@ -58,10 +58,23 @@ export class CancellationSource implements CancellationToken, IDisposable {
         }
 
         this._cancelled = true;
-        for (const callback of Array.from(this.callbacks)) {
-            callback();
-        }
+        const callbacks = Array.from(this.callbacks);
         this.callbacks.clear();
+        let firstError: unknown;
+        let hasError = false;
+        for (const callback of callbacks) {
+            try {
+                callback();
+            } catch (error: unknown) {
+                if (!hasError) {
+                    firstError = error;
+                    hasError = true;
+                }
+            }
+        }
+        if (hasError) {
+            throw firstError;
+        }
     }
 
     public dispose(): void {

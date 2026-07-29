@@ -119,15 +119,30 @@ export class AssetService implements IAssetService {
 
     public async preload(
         keys: readonly AssetKey<Asset>[],
+        scope: LifetimeScope,
         options: PreloadOptions = {},
     ): Promise<void> {
         this.assertActive();
+        scope.disposed && this.throwDisposedScope(scope);
         let completed = 0;
         const total = keys.length;
         options.onProgress?.(completed, total);
 
+        const bundles = new Map<string, AssetManager.Bundle>();
+        await Promise.all(Array.from(new Set(keys.map((key) => key.bundle)))
+            .map(async (bundleName) => {
+                const handle = await this.acquireBundle(bundleName, scope);
+                bundles.set(bundleName, handle.bundle);
+            }));
+        scope.disposed && this.throwDisposedScope(scope);
+
         await Promise.all(keys.map(async (key) => {
-            const bundle = await this.getBundle(key.bundle);
+            const bundle = bundles.get(key.bundle);
+            if (!bundle) {
+                throw new Error(
+                    `Preload bundle "${key.bundle}" was not acquired.`,
+                );
+            }
             await new Promise<void>((resolve, reject) => {
                 bundle.preload(key.path, key.type, (error: Error | null) => {
                     if (error) {
@@ -236,6 +251,12 @@ export class AssetService implements IAssetService {
             }
         }
         this.records.clear();
+        for (const name of Array.from(this.bundlePromises.keys())) {
+            const bundle = assetManager.getBundle(name);
+            if (bundle) {
+                assetManager.removeBundle(bundle);
+            }
+        }
         this.bundlePromises.clear();
         this.bundleReferences.clear();
         this.pinnedBundles.clear();
@@ -259,6 +280,9 @@ export class AssetService implements IAssetService {
         record.promise = this.loadAsset(key, options)
             .then((asset) => {
                 record.asset = asset;
+                if (record.references === 0) {
+                    this.releaseIfUnreferenced(record);
+                }
                 return asset;
             })
             .catch((error: unknown) => {
@@ -310,6 +334,13 @@ export class AssetService implements IAssetService {
             assetManager.loadBundle(name, (error, bundle) => {
                 if (error) {
                     reject(error);
+                    return;
+                }
+                if (this._disposed) {
+                    assetManager.removeBundle(bundle);
+                    reject(new Error(
+                        `AssetService was disposed while loading bundle "${name}".`,
+                    ));
                     return;
                 }
                 resolve(bundle);
@@ -374,6 +405,11 @@ export class AssetService implements IAssetService {
     }
 
     private removeBundle(name: string): void {
+        // A bundle that was already present before getBundle() is borrowed,
+        // not owned. Never unload engine/external bundles on their behalf.
+        if (!this.bundlePromises.has(name)) {
+            return;
+        }
         const bundle = assetManager.getBundle(name);
         if (bundle) {
             assetManager.removeBundle(bundle);

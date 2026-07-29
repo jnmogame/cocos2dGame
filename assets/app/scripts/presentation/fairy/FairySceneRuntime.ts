@@ -1,4 +1,5 @@
 import type { Node } from 'cc';
+import type { GComponent } from 'fairygui-cc';
 import { DisposableAction, IDisposable } from '../../core/lifecycle/Disposable';
 import { LifetimeScope } from '../../core/lifecycle/LifetimeScope';
 import { Logger } from '../../core/logging/Logger';
@@ -9,6 +10,11 @@ import {
     IFairyGUIService,
 } from './FairyGUIService';
 import { defineFairyPackage } from './FairyPackageService';
+import {
+    FairyScreen,
+    FairyScreenIndex,
+    fairyScreenIndexKey,
+} from './FairyScreen';
 
 export interface FairySceneNodeConfig {
     readonly bundle: string;
@@ -25,9 +31,14 @@ export interface FairySceneBindingSource {
     readonly node: Node;
     getFairySceneConfig(): FairySceneNodeConfig;
     reportFairySceneError(error: unknown): void;
+    setFairySceneView(
+        component?: GComponent,
+        scope?: LifetimeScope,
+    ): void;
 }
 
 export interface FairySceneBinding extends IDisposable {
+    activate(): void;
     sync(): void;
 }
 
@@ -91,7 +102,11 @@ export class FairySceneRuntimeRegistry {
     }
 
     public static sync(source: FairySceneBindingSource): void {
-        this.registrations.get(source)?.binding?.sync();
+        try {
+            this.registrations.get(source)?.binding?.sync();
+        } catch (error: unknown) {
+            this.reportSafely(source, error);
+        }
     }
 
     private static connect(source: FairySceneBindingSource): void {
@@ -112,15 +127,40 @@ export class FairySceneRuntimeRegistry {
                     return;
                 }
                 current.binding = binding;
-                binding.sync();
+                try {
+                    binding.activate();
+                    binding.sync();
+                } catch (error: unknown) {
+                    current.binding = undefined;
+                    binding.dispose();
+                    this.reportSafely(source, error);
+                }
             })
             .catch((error: unknown) => {
                 const current = this.registrations.get(source);
                 if (current === registration
                     && current.generation === generation) {
-                    source.reportFairySceneError(error);
+                    this.reportSafely(source, error);
                 }
             });
+    }
+
+    private static reportSafely(
+        source: FairySceneBindingSource,
+        error: unknown,
+    ): void {
+        try {
+            source.reportFairySceneError(error);
+        } catch (reportError: unknown) {
+            try {
+                console.error(
+                    'FairySceneNode error reporter failed.',
+                    reportError,
+                );
+            } catch {
+                // Reporting failures must not create unhandled promises.
+            }
+        }
     }
 }
 
@@ -132,6 +172,7 @@ export class FairySceneRuntime implements IFairySceneRuntime {
     public constructor(
         private readonly fairy: IFairyGUIService,
         private readonly logger: Logger,
+        private readonly screens: FairyScreenIndex = {},
     ) {}
 
     public async bind(
@@ -139,6 +180,7 @@ export class FairySceneRuntime implements IFairySceneRuntime {
     ): Promise<FairySceneBinding> {
         const config = source.getFairySceneConfig();
         this.validate(config);
+        const screen = this.resolveScreen(config);
         const scope = new LifetimeScope(
             `fairy-scene:${source.node.uuid}`,
             (_, error) => this.logger.error(
@@ -149,7 +191,7 @@ export class FairySceneRuntime implements IFairySceneRuntime {
 
         try {
             const view = await this.fairy.createView(
-                defineFairyPackage({
+                screen?.package ?? defineFairyPackage({
                     id: `fairy:scene:${config.packageId
                         || `${config.bundle}:${config.packagePath}`}`,
                     bundle: config.bundle,
@@ -157,7 +199,11 @@ export class FairySceneRuntime implements IFairySceneRuntime {
                 }),
                 config.componentName,
                 scope,
-                { layout: config.layout },
+                {
+                    layout: config.layout,
+                    userClass: screen?.componentClass,
+                    beforeCreate: screen?.bind,
+                },
             );
             scope.own(view);
             view.mount({
@@ -170,11 +216,35 @@ export class FairySceneRuntime implements IFairySceneRuntime {
                 view,
                 source.node,
                 config.layout,
+                source,
             );
         } catch (error: unknown) {
             scope.dispose();
             throw error;
         }
+    }
+
+    private resolveScreen(
+        config: FairySceneNodeConfig,
+    ): FairyScreen | undefined {
+        if (!config.packageId) {
+            return undefined;
+        }
+        const screen = this.screens[fairyScreenIndexKey(
+            config.packageId,
+            config.componentName,
+        )];
+        if (screen && (
+            screen.package.path !== config.packagePath
+            || screen.package.bundle !== config.bundle
+        )) {
+            throw new Error(
+                `Generated FairyGUI screen "${screen.packageName}/`
+                + `${screen.componentName}" does not match Scene package `
+                + `"${config.bundle}:${config.packagePath}".`,
+            );
+        }
+        return screen;
     }
 
     private validate(config: FairySceneNodeConfig): void {
@@ -194,16 +264,26 @@ export class FairySceneRuntime implements IFairySceneRuntime {
 
 class RuntimeFairySceneBinding implements FairySceneBinding {
     private _disposed = false;
+    private activated = false;
 
     public constructor(
         private readonly scope: LifetimeScope,
         private readonly view: FairyUIView<unknown>,
         private readonly sceneNode: Node,
         private readonly layout: FairyViewLayout,
+        private readonly source: FairySceneBindingSource,
     ) {}
 
     public get disposed(): boolean {
         return this._disposed;
+    }
+
+    public activate(): void {
+        if (this._disposed || this.activated) {
+            return;
+        }
+        this.activated = true;
+        this.source.setFairySceneView(this.view.component, this.scope);
     }
 
     public sync(): void {
@@ -219,6 +299,10 @@ class RuntimeFairySceneBinding implements FairySceneBinding {
             return;
         }
         this._disposed = true;
+        if (this.activated) {
+            this.source.setFairySceneView();
+            this.activated = false;
+        }
         this.scope.dispose();
     }
 }

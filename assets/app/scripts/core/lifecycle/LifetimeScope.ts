@@ -50,7 +50,18 @@ export class LifetimeScope implements IDisposable {
             try {
                 this.owned[index].dispose();
             } catch (error: unknown) {
-                this.onDisposeError(this.name, error);
+                try {
+                    this.onDisposeError(this.name, error);
+                } catch (handlerError: unknown) {
+                    try {
+                        console.error(
+                            `Dispose error handler for "${this.name}" failed.`,
+                            handlerError,
+                        );
+                    } catch {
+                        // Teardown must continue through every owned resource.
+                    }
+                }
             }
         }
         this.owned.length = 0;

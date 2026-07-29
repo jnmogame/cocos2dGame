@@ -3,6 +3,7 @@ export * from './assets/AssetService';
 export * from './assets/AssetTypes';
 export * from './async/Cancellation';
 export * from './config/ConfigService';
+export * from './config/RuntimeConfig';
 export * from './di/ServiceRegistry';
 export * from './events/TypedEventBus';
 export * from './feature/FeatureInstaller';

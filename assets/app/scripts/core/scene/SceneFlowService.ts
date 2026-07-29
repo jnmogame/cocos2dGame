@@ -1,6 +1,10 @@
-import { Asset, director } from 'cc';
+import {
+    Asset,
+    AssetManager,
+    director,
+} from 'cc';
 import { AssetKey, IAssetService } from '../assets/AssetTypes';
-import { IDisposable } from '../lifecycle/Disposable';
+import { DisposableAction, IDisposable } from '../lifecycle/Disposable';
 import { LifetimeScope } from '../lifecycle/LifetimeScope';
 import { TypedEventBus } from '../events/TypedEventBus';
 
@@ -25,15 +29,34 @@ export interface SceneFlowEvents {
         readonly from?: string;
         readonly to: string;
         readonly error: unknown;
+        /**
+         * True when the previous logical scene and its scope are still active.
+         */
+        readonly recoverable: boolean;
+        /**
+         * True when Creator already committed the target Scene and rollback is
+         * physically impossible.
+         */
+        readonly sceneCommitted: boolean;
     };
+}
+
+export interface SceneFlowStats {
+    readonly routes: number;
+    readonly currentRoute?: string;
+    readonly pendingRoute?: string;
+    readonly queued: boolean;
 }
 
 export class SceneFlowService implements IDisposable {
     private readonly routes = new Map<string, SceneRoute>();
     private navigationQueue: Promise<void> = Promise.resolve();
     private activeScope?: LifetimeScope;
+    private transitionScope?: LifetimeScope;
     private activeRouteId?: string;
+    private targetRouteId?: string;
     private _disposed = false;
+    private queuedNavigations = 0;
 
     public constructor(
         private readonly appScope: LifetimeScope,
@@ -49,16 +72,41 @@ export class SceneFlowService implements IDisposable {
         return this.activeRouteId;
     }
 
-    public register(route: SceneRoute): void {
+    public get pendingRoute(): string | undefined {
+        return this.targetRouteId;
+    }
+
+    public register(
+        route: SceneRoute,
+        ownerScope?: LifetimeScope,
+    ): IDisposable {
         this.assertActive();
         if (this.routes.has(route.id)) {
             throw new Error(`Scene route "${route.id}" is already registered.`);
         }
         this.routes.set(route.id, route);
+        const registration = new DisposableAction(() => {
+            if (this.routes.get(route.id) !== route) {
+                return;
+            }
+            this.routes.delete(route.id);
+            if (this.targetRouteId === route.id) {
+                this.transitionScope?.dispose();
+                this.transitionScope = undefined;
+                this.targetRouteId = undefined;
+            }
+            if (this.activeRouteId === route.id) {
+                this.activeScope?.dispose();
+                this.activeScope = undefined;
+                this.activeRouteId = undefined;
+            }
+        });
+        return ownerScope?.own(registration) ?? registration;
     }
 
     public go(routeId: string): Promise<void> {
         this.assertActive();
+        this.queuedNavigations += 1;
         const operation = this.navigationQueue.then(
             () => this.navigate(routeId),
         );
@@ -66,7 +114,30 @@ export class SceneFlowService implements IDisposable {
             () => undefined,
             () => undefined,
         );
-        return operation;
+        return operation.then(
+            () => {
+                this.queuedNavigations = Math.max(
+                    0,
+                    this.queuedNavigations - 1,
+                );
+            },
+            (error: unknown) => {
+                this.queuedNavigations = Math.max(
+                    0,
+                    this.queuedNavigations - 1,
+                );
+                throw error;
+            },
+        );
+    }
+
+    public stats(): SceneFlowStats {
+        return {
+            routes: this.routes.size,
+            currentRoute: this.activeRouteId,
+            pendingRoute: this.targetRouteId,
+            queued: this.queuedNavigations > 0,
+        };
     }
 
     public dispose(): void {
@@ -74,6 +145,9 @@ export class SceneFlowService implements IDisposable {
             return;
         }
         this._disposed = true;
+        this.transitionScope?.dispose();
+        this.transitionScope = undefined;
+        this.targetRouteId = undefined;
         this.activeScope?.dispose();
         this.activeScope = undefined;
         this.activeRouteId = undefined;
@@ -81,6 +155,7 @@ export class SceneFlowService implements IDisposable {
     }
 
     private async navigate(routeId: string): Promise<void> {
+        this.assertActive();
         if (routeId === this.activeRouteId) {
             return;
         }
@@ -93,39 +168,97 @@ export class SceneFlowService implements IDisposable {
         const from = this.activeRouteId;
         this.events.emit('scene/changing', { from, to: routeId });
         const nextScope = this.appScope.createChild(`scene:${routeId}`);
+        this.transitionScope = nextScope;
+        this.targetRouteId = routeId;
+        const previousScope = this.activeScope;
+        const previousRouteId = this.activeRouteId;
+        let physicalSceneCommitted = false;
 
         try {
-            if (route.bundle) {
-                await this.assets.loadBundle(route.bundle);
-            }
+            const bundleHandle = route.bundle
+                ? await this.assets.acquireBundle(route.bundle, nextScope)
+                : undefined;
+            this.assertTransitionActive(nextScope);
             if (route.preload?.length) {
-                await this.assets.preload(route.preload);
+                await this.assets.preload(route.preload, nextScope);
+                this.assertTransitionActive(nextScope);
             }
             if (route.sceneName) {
-                await this.loadScene(route.sceneName);
+                await this.loadScene(
+                    route.sceneName,
+                    bundleHandle?.bundle,
+                );
+                this.assertTransitionActive(nextScope);
+                physicalSceneCommitted = true;
+                previousScope?.dispose();
+                if (this.activeScope === previousScope) {
+                    this.activeScope = undefined;
+                    this.activeRouteId = undefined;
+                }
             }
 
-            this.activeScope?.dispose();
+            await route.install(nextScope);
+            this.assertTransitionActive(nextScope);
+            if (!physicalSceneCommitted) {
+                previousScope?.dispose();
+            }
             this.activeScope = nextScope;
             this.activeRouteId = routeId;
-            await route.install(nextScope);
+            this.transitionScope = undefined;
+            this.targetRouteId = undefined;
             this.events.emit('scene/changed', { from, to: routeId });
         } catch (error: unknown) {
             nextScope.dispose();
-            if (this.activeScope === nextScope) {
-                this.activeScope = undefined;
-                this.activeRouteId = undefined;
+            if (this.transitionScope === nextScope) {
+                this.transitionScope = undefined;
+                this.targetRouteId = undefined;
             }
-            this.events.emit('scene/change-failed', {
-                from,
-                to: routeId,
-                error,
-            });
+            if (!physicalSceneCommitted
+                && !this._disposed
+                && previousScope
+                && !previousScope.disposed) {
+                this.activeScope = previousScope;
+                this.activeRouteId = previousRouteId;
+            }
+            if (!this._disposed) {
+                const recoverable = !physicalSceneCommitted
+                    && Boolean(previousScope && !previousScope.disposed);
+                this.events.emit('scene/change-failed', {
+                    from,
+                    to: routeId,
+                    error,
+                    recoverable,
+                    sceneCommitted: physicalSceneCommitted,
+                });
+            }
             throw error;
         }
     }
 
-    private loadScene(sceneName: string): Promise<void> {
+    private loadScene(
+        sceneName: string,
+        bundle?: AssetManager.Bundle,
+    ): Promise<void> {
+        if (bundle) {
+            return new Promise<void>((resolve, reject) => {
+                bundle.loadScene(sceneName, (error, sceneAsset) => {
+                    if (error || !sceneAsset) {
+                        reject(error ?? new Error(
+                            `Bundle "${bundle.name}" returned no SceneAsset `
+                            + `for "${sceneName}".`,
+                        ));
+                        return;
+                    }
+                    director.runScene(sceneAsset, undefined, (runError) => {
+                        if (runError) {
+                            reject(runError);
+                            return;
+                        }
+                        resolve();
+                    });
+                });
+            });
+        }
         return new Promise<void>((resolve, reject) => {
             director.preloadScene(sceneName, (preloadError) => {
                 if (preloadError) {
@@ -141,6 +274,13 @@ export class SceneFlowService implements IDisposable {
                 });
             });
         });
+    }
+
+    private assertTransitionActive(scope: LifetimeScope): void {
+        this.assertActive();
+        if (scope.disposed || this.transitionScope !== scope) {
+            throw new Error('Scene transition was cancelled.');
+        }
     }
 
     private assertActive(): void {

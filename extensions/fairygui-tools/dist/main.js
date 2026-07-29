@@ -20,8 +20,8 @@ function readConfig() {
         throw new Error(`Missing FairyGUI config: ${path}`);
     }
     const config = JSON.parse(readFileSync(path, "utf8"));
-    if (config.schemaVersion !== 1) {
-        throw new Error("fairygui.config.json schemaVersion must be 1.");
+    if (config.schemaVersion !== 2) {
+        throw new Error("fairygui.config.json schemaVersion must be 2.");
     }
     if (typeof config.source !== "string" || config.source.trim() === "") {
         throw new Error("fairygui.config.json must contain a non-empty source.");
@@ -30,10 +30,13 @@ function readConfig() {
         || config.entries.some((entry) => typeof entry !== "string")) {
         throw new Error("fairygui.config.json entries must be a string array.");
     }
+    const source = resolve(root, config.source);
     return {
         root,
         path,
-        source: resolve(root, config.source),
+        source,
+        publish: join(source, "publish"),
+        code: join(source, "code"),
         entries: config.entries,
     };
 }
@@ -102,10 +105,7 @@ function executeScene(method, args = []) {
 
 exports.methods = {
     sync() {
-        return execute("FairyGUI sync", (config) => [
-            config.source,
-            ...config.entries,
-        ]);
+        return execute("FairyGUI sync", () => []);
     },
 
     validate() {
@@ -117,6 +117,8 @@ exports.methods = {
         const summary = {
             config: config.path,
             source: config.source,
+            publish: config.publish,
+            code: config.code,
             entries: config.entries,
         };
         console.info("[FairyGUI Tools] Current configuration:", summary);

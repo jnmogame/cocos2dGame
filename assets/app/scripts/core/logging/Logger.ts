@@ -20,6 +20,12 @@ export interface LogSink {
     write(entry: LogEntry): void;
 }
 
+interface LoggerRuntime {
+    readonly sinks: readonly LogSink[];
+    readonly minimumLevel: LogLevel;
+    disposed: boolean;
+}
+
 export class ConsoleLogSink implements LogSink {
     public write(entry: LogEntry): void {
         const prefix = `[${new Date(entry.timestamp).toISOString()}]`;
@@ -42,7 +48,13 @@ export class ConsoleLogSink implements LogSink {
 export class RingBufferLogSink implements LogSink {
     private readonly entries: LogEntry[] = [];
 
-    public constructor(private readonly capacity = 200) {}
+    public constructor(private readonly capacity = 200) {
+        if (!Number.isInteger(capacity) || capacity < 1 || capacity > 10_000) {
+            throw new Error(
+                'Log ring-buffer capacity must be an integer between 1 and 10000.',
+            );
+        }
+    }
 
     public write(entry: LogEntry): void {
         this.entries.push(entry);
@@ -58,12 +70,21 @@ export class RingBufferLogSink implements LogSink {
 
 export class Logger implements IDisposable {
     private _disposed = false;
+    private readonly runtime: LoggerRuntime;
 
     public constructor(
-        private readonly sinks: readonly LogSink[],
-        private readonly minimumLevel = LogLevel.Info,
+        sinks: readonly LogSink[],
+        minimumLevel = LogLevel.Info,
         private readonly baseContext: Readonly<Record<string, unknown>> = {},
-    ) {}
+        runtime?: LoggerRuntime,
+        private readonly ownsRuntime = true,
+    ) {
+        this.runtime = runtime ?? {
+            sinks: sinks.slice(),
+            minimumLevel,
+            disposed: false,
+        };
+    }
 
     public get disposed(): boolean {
         return this._disposed;
@@ -71,9 +92,11 @@ export class Logger implements IDisposable {
 
     public child(context: Readonly<Record<string, unknown>>): Logger {
         return new Logger(
-            this.sinks,
-            this.minimumLevel,
+            [],
+            this.runtime.minimumLevel,
             { ...this.baseContext, ...context },
+            this.runtime,
+            false,
         );
     }
 
@@ -99,6 +122,9 @@ export class Logger implements IDisposable {
 
     public dispose(): void {
         this._disposed = true;
+        if (this.ownsRuntime) {
+            this.runtime.disposed = true;
+        }
     }
 
     private write(
@@ -107,7 +133,9 @@ export class Logger implements IDisposable {
         context: Readonly<Record<string, unknown>>,
         error?: unknown,
     ): void {
-        if (this._disposed || level < this.minimumLevel) {
+        if (this._disposed
+            || this.runtime.disposed
+            || level < this.runtime.minimumLevel) {
             return;
         }
         const entry: LogEntry = {
@@ -117,8 +145,16 @@ export class Logger implements IDisposable {
             context: { ...this.baseContext, ...context },
             error,
         };
-        for (const sink of this.sinks) {
-            sink.write(entry);
+        for (const sink of this.runtime.sinks) {
+            try {
+                sink.write(entry);
+            } catch (sinkError: unknown) {
+                try {
+                    console.error('Log sink failed.', sinkError);
+                } catch {
+                    // Logging must never take down the game loop.
+                }
+            }
         }
     }
 }

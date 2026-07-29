@@ -4,6 +4,8 @@ import {
     Canvas,
     Component,
     director,
+    game,
+    Game,
     Layers,
     Node,
     UITransform,
@@ -13,15 +15,46 @@ import {
     ScreenAdapter,
 } from '../core/screen/ScreenAdapter';
 import type { ScreenSnapshot } from '../core/screen/ScreenAdapter';
+import { installFeatureSet } from '../core/feature/FeatureInstaller';
+import { LifetimeScope } from '../core/lifecycle/LifetimeScope';
 import { AppContext, createAppContext } from './AppContext';
-import { GAME_SCREEN } from './GameDefinitions';
+import { GAME_RUNTIME, GAME_SCREEN } from './GameDefinitions';
+import { GAME_FEATURES } from './GameFeatures';
 const { ccclass } = _decorator;
+
+export enum GameBootstrapState {
+    Idle = 'idle',
+    Starting = 'starting',
+    Ready = 'ready',
+    Failed = 'failed',
+    Disposed = 'disposed',
+}
 
 @ccclass('GameBootstrap')
 export class GameBootstrap extends Component {
     private static active?: GameBootstrap;
     private context?: AppContext;
     private runtimeCanvas?: Node;
+    private initializationScope?: LifetimeScope;
+    private initializationSequence = 0;
+    private _state = GameBootstrapState.Idle;
+    private _initializationError?: unknown;
+
+    public static get state(): GameBootstrapState {
+        return GameBootstrap.active?._state ?? GameBootstrapState.Idle;
+    }
+
+    public static get initializationError(): unknown {
+        return GameBootstrap.active?._initializationError;
+    }
+
+    public static retryInitialization(): void {
+        const active = GameBootstrap.active;
+        if (!active) {
+            throw new Error('No active GameBootstrap instance exists.');
+        }
+        active.retryInitializationInternal();
+    }
 
     protected onLoad(): void {
         if (GameBootstrap.active && GameBootstrap.active !== this) {
@@ -40,14 +73,19 @@ export class GameBootstrap extends Component {
                 roots.audio,
                 roots.canvas,
                 screen,
+                GAME_RUNTIME,
             );
             screen.onChanged((snapshot) => {
                 this.resizeRuntimeRoots(roots.canvas, roots.ui, snapshot);
             }, context.scope);
-            this.context = context;
-            this.initialize(context).catch((error: unknown) => {
-                context?.logger.error('Bootstrap initialization failed.', error);
+            game.on(Game.EVENT_HIDE, this.handleAppHide, this);
+            game.on(Game.EVENT_SHOW, this.handleAppShow, this);
+            context.scope.defer(() => {
+                game.off(Game.EVENT_HIDE, this.handleAppHide, this);
+                game.off(Game.EVENT_SHOW, this.handleAppShow, this);
             });
+            this.context = context;
+            this.startInitialization(context);
         } catch (error: unknown) {
             context?.dispose();
             if (!context) {
@@ -74,6 +112,10 @@ export class GameBootstrap extends Component {
         if (GameBootstrap.active !== this) {
             return;
         }
+        this._state = GameBootstrapState.Disposed;
+        this.initializationSequence += 1;
+        this.initializationScope?.dispose();
+        this.initializationScope = undefined;
         this.context?.dispose();
         this.context = undefined;
         const runtimeCanvas = this.runtimeCanvas;
@@ -85,10 +127,73 @@ export class GameBootstrap extends Component {
         GameBootstrap.active = undefined;
     }
 
-    private async initialize(context: AppContext): Promise<void> {
-        context.events.on('scene/change-failed', ({ to, error }) => {
-            context.logger.error(`Failed to navigate to "${to}".`, error);
-        }, context.scope);
+    /**
+     * Allows a product-level fatal-error presenter to retry after external
+     * state (network, configuration, authentication) has been repaired.
+     */
+    private retryInitializationInternal(): void {
+        if (this._state !== GameBootstrapState.Failed || !this.context) {
+            throw new Error('Bootstrap can only retry from the failed state.');
+        }
+        this.startInitialization(this.context);
+    }
+
+    private startInitialization(context: AppContext): void {
+        const sequence = ++this.initializationSequence;
+        this.initializationScope?.dispose();
+        const scope = context.scope.createChild(`bootstrap:${sequence}`);
+        this.initializationScope = scope;
+        this._state = GameBootstrapState.Starting;
+        this._initializationError = undefined;
+
+        void this.initialize(context, scope).then(() => {
+            if (sequence !== this.initializationSequence || scope.disposed) {
+                return;
+            }
+            this._state = GameBootstrapState.Ready;
+            context.logger.info('Application is ready.', {
+                applicationId: context.runtime.applicationId,
+                environment: context.runtime.environment,
+                features: GAME_FEATURES.map((feature) => feature.id),
+            });
+        }).catch((error: unknown) => {
+            scope.dispose();
+            if (sequence !== this.initializationSequence
+                || this._state === GameBootstrapState.Disposed) {
+                return;
+            }
+            this.initializationScope = undefined;
+            this._state = GameBootstrapState.Failed;
+            this._initializationError = error;
+            context.logger.error('Bootstrap initialization failed.', error, {
+                applicationId: context.runtime.applicationId,
+                environment: context.runtime.environment,
+            });
+        });
+    }
+
+    private async initialize(
+        context: AppContext,
+        scope: LifetimeScope,
+    ): Promise<void> {
+        context.events.on('scene/change-failed', ({
+            to,
+            error,
+            recoverable,
+            sceneCommitted,
+        }) => {
+            context.logger.error(`Failed to navigate to "${to}".`, error, {
+                recoverable,
+                sceneCommitted,
+            });
+            if (!recoverable) {
+                this.failRuntime(
+                    context,
+                    error,
+                    `scene:${to}`,
+                );
+            }
+        }, scope);
 
         /*
          * Application composition root:
@@ -100,11 +205,49 @@ export class GameBootstrap extends Component {
          * Keep business code out of GameBootstrap. This method is only the
          * asynchronous assembly boundary for the application.
          */
-        context.logger.info('Clean application template initialized.', {
+        await installFeatureSet(GAME_FEATURES, context, scope);
+        context.logger.info('Application features initialized.', {
             designWidth: GAME_SCREEN.designWidth,
             designHeight: GAME_SCREEN.designHeight,
         });
     }
+
+    private failRuntime(
+        context: AppContext,
+        error: unknown,
+        source: string,
+    ): void {
+        if (this._state === GameBootstrapState.Disposed
+            || this._state === GameBootstrapState.Failed) {
+            return;
+        }
+        this.initializationSequence += 1;
+        this.initializationScope?.dispose();
+        this.initializationScope = undefined;
+        this._state = GameBootstrapState.Failed;
+        this._initializationError = error;
+        context.logger.error('Application entered the failed state.', error, {
+            source,
+        });
+    }
+
+    private readonly handleAppHide = (): void => {
+        const context = this.context;
+        if (!context) {
+            return;
+        }
+        context.audio.pauseAll();
+        void context.save.flush().catch((error: unknown) => {
+            context.logger.error(
+                'Failed to flush pending saves while entering background.',
+                error,
+            );
+        });
+    };
+
+    private readonly handleAppShow = (): void => {
+        this.context?.audio.resumeAll();
+    };
 
     private createRuntimeRoots(snapshot: ScreenSnapshot): {
         readonly canvas: Node;

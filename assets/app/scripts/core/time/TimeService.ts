@@ -97,6 +97,27 @@ export class TimeService implements IDisposable {
         this.maxFixedStepsPerFrame = options.maxFixedStepsPerFrame ?? 5;
         this.maxFrameDeltaSeconds = options.maxFrameDeltaSeconds ?? 0.25;
         this.onCallbackError = options.onCallbackError ?? ((error) => console.error(error));
+        if (!Number.isFinite(this.fixedStepSeconds)
+            || this.fixedStepSeconds <= 0
+            || this.fixedStepSeconds > 1) {
+            throw new Error(
+                'Fixed timestep must be greater than 0 and at most 1 second.',
+            );
+        }
+        if (!Number.isInteger(this.maxFixedStepsPerFrame)
+            || this.maxFixedStepsPerFrame < 1
+            || this.maxFixedStepsPerFrame > 120) {
+            throw new Error(
+                'Maximum fixed steps per frame must be an integer between 1 and 120.',
+            );
+        }
+        if (!Number.isFinite(this.maxFrameDeltaSeconds)
+            || this.maxFrameDeltaSeconds <= 0
+            || this.maxFrameDeltaSeconds > 10) {
+            throw new Error(
+                'Maximum frame delta must be greater than 0 and at most 10 seconds.',
+            );
+        }
 
         this.clocks.set(TimeDomain.Real, this.createClock());
         this.clocks.set(TimeDomain.Game, this.createClock());
@@ -110,6 +131,12 @@ export class TimeService implements IDisposable {
 
     public update(frameDeltaSeconds: number): void {
         if (this._disposed) {
+            return;
+        }
+        if (!Number.isFinite(frameDeltaSeconds) || frameDeltaSeconds < 0) {
+            this.reportCallbackError(
+                new Error('Frame delta must be a finite non-negative number.'),
+            );
             return;
         }
 
@@ -169,11 +196,13 @@ export class TimeService implements IDisposable {
         callback: (deltaSeconds: number) => void,
         scope: LifetimeScope,
     ): IDisposable {
+        this.assertActive();
         this.fixedListeners.add(callback);
         return scope.defer(() => this.fixedListeners.delete(callback));
     }
 
     public now(domain: TimeDomain): number {
+        this.assertActive();
         if (domain === TimeDomain.Server) {
             return Date.now() / 1000 + this.serverOffsetSeconds;
         }
@@ -181,10 +210,15 @@ export class TimeService implements IDisposable {
     }
 
     public synchronizeServer(serverEpochSeconds: number): void {
+        this.assertActive();
+        if (!Number.isFinite(serverEpochSeconds)) {
+            throw new Error('Server epoch must be a finite number.');
+        }
         this.serverOffsetSeconds = serverEpochSeconds - Date.now() / 1000;
     }
 
     public setScale(domain: TimeDomain, scale: number): void {
+        this.assertActive();
         if (domain === TimeDomain.Real || domain === TimeDomain.Server) {
             throw new Error(`${domain} clock cannot be scaled.`);
         }
@@ -195,6 +229,7 @@ export class TimeService implements IDisposable {
     }
 
     public setPaused(domain: TimeDomain, paused: boolean): void {
+        this.assertActive();
         if (domain === TimeDomain.Real || domain === TimeDomain.Server) {
             throw new Error(`${domain} clock cannot be paused.`);
         }
@@ -289,7 +324,25 @@ export class TimeService implements IDisposable {
         try {
             callback();
         } catch (error: unknown) {
+            this.reportCallbackError(error);
+        }
+    }
+
+    private reportCallbackError(error: unknown): void {
+        try {
             this.onCallbackError(error);
+        } catch (handlerError: unknown) {
+            try {
+                console.error('TimeService error handler failed.', handlerError);
+            } catch {
+                // The frame loop must continue.
+            }
+        }
+    }
+
+    private assertActive(): void {
+        if (this._disposed) {
+            throw new Error('TimeService is disposed.');
         }
     }
 

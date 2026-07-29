@@ -53,7 +53,22 @@ export class PerformanceMonitor implements IDisposable {
         private readonly logger: Logger,
         private readonly sampleWindow = 120,
         private readonly slowFrameMs = 50,
-    ) {}
+    ) {
+        if (!Number.isInteger(sampleWindow)
+            || sampleWindow < 1
+            || sampleWindow > 3_600) {
+            throw new Error(
+                'Performance sample window must be an integer between 1 and 3600.',
+            );
+        }
+        if (!Number.isFinite(slowFrameMs)
+            || slowFrameMs < 1
+            || slowFrameMs > 10_000) {
+            throw new Error(
+                'Slow-frame threshold must be between 1 and 10000 milliseconds.',
+            );
+        }
+    }
 
     public get disposed(): boolean {
         return this._disposed;
@@ -67,13 +82,22 @@ export class PerformanceMonitor implements IDisposable {
         this.totalFrames += 1;
         this.pushLimited(this.frameSamples, frameMs);
         this.warningCooldown = Math.max(0, this.warningCooldown - deltaSeconds);
-        if (frameMs >= this.slowFrameMs && this.warningCooldown === 0) {
+        if (this.totalFrames > 30
+            && frameMs >= this.slowFrameMs
+            && this.warningCooldown === 0) {
             this.warningCooldown = 2;
             this.logger.warn('Slow frame detected.', { frameMs });
         }
     }
 
     public registerGauge(name: string, read: () => number): IDisposable {
+        this.assertActive();
+        if (!name.trim()) {
+            throw new Error('Performance gauge name cannot be empty.');
+        }
+        if (this.gauges.has(name)) {
+            throw new Error(`Performance gauge "${name}" is already registered.`);
+        }
         this.gauges.set(name, read);
         let disposed = false;
         return {
@@ -90,7 +114,14 @@ export class PerformanceMonitor implements IDisposable {
     }
 
     public begin(name: string): MeasureHandle {
+        this.assertActive();
+        if (!name.trim()) {
+            throw new Error('Performance measure name cannot be empty.');
+        }
         return new ManagedMeasure(monotonicNow(), (duration) => {
+            if (this._disposed) {
+                return;
+            }
             const samples = this.timingSamples.get(name) ?? [];
             this.pushLimited(samples, duration);
             this.timingSamples.set(name, samples);
@@ -147,6 +178,12 @@ export class PerformanceMonitor implements IDisposable {
         target.push(value);
         if (target.length > this.sampleWindow) {
             target.shift();
+        }
+    }
+
+    private assertActive(): void {
+        if (this._disposed) {
+            throw new Error('PerformanceMonitor is disposed.');
         }
     }
 }

@@ -19,5 +19,6 @@ Creator 3.8.8 项目扩展，复用项目根目录的
 └─ 清除 Scene 预览
 ```
 
-同步日志输出到 Creator 控制台。FairyGUI 发布目录或入口包变化时，
-修改项目根目录的 `fairygui.config.json`，不要修改扩展代码。
+同步日志输出到 Creator 控制台。`fairygui.config.json` 的 `source` 指向同时包含
+`code` 和 `publish` 的 FairyGUI 工程根目录。同步会复制资源、规范化生成类和
+Binder，并生成统一的 `FairyCatalog.generated.ts`；不要修改扩展代码或 generated 文件。

@@ -59,17 +59,18 @@ Creator 的日常开发流程。
 
 ```json
 {
-  "schemaVersion": 1,
-  "source": "D:/GameUI/Publish",
+  "schemaVersion": 2,
+  "source": "../../SGOLUIProject",
   "entries": ["MainMenu"]
 }
 ```
 
-更换 FairyGUI 工程或入口包时只修改 `fairygui.config.json`。命令行与插件使用同一工具：
+`source` 指向同时包含 `code` 和 `publish` 的 FairyGUI 工程根目录。更换 FairyGUI
+工程或入口包时只修改 `fairygui.config.json`。命令行与插件使用同一工具：
 
 ```powershell
-node tools/sync-fairygui.mjs "D:/GameUI/Publish" "MainMenu"
-node tools/sync-fairygui.mjs --check
+npm run fairy:sync
+npm run fairy:validate
 ```
 
 ## 3. 推荐的战斗结构
@@ -129,16 +130,15 @@ context.ui.register(createFairyRoute(
     context.fairy,
     {
         id: 'ui/battle-hud',
+        screen: FAIRY.Battle.BattleHUD,
         layer: UILayer.HUD,
         order: UIOrder.Default,
         mode: 'singleton',
         cache: 'none',
         modal: false,
-        package: FAIRY_BATTLE,
-        component: 'BattleHUD',
         layout: 'full-screen',
     },
-));
+), featureScope);
 
 await context.ui.open(
     'ui/battle-hud',
@@ -182,7 +182,7 @@ context.ui.register(createNativePrefabRoute(
             },
         }),
     },
-));
+), featureScope);
 ```
 
 Prefab 资源引用、实例销毁、模态输入和路由关闭都由 Scope 统一回收。业务代码不要直接

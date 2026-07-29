@@ -55,6 +55,11 @@ export interface UIView<TParams = void> {
      */
     readonly handlesModalInput?: boolean;
     mount?(host: UIViewHost): void;
+    /**
+     * Detaches a reusable instance without destroying its state. Required by
+     * routes using the `instance` cache policy when the backend owns mounting.
+     */
+    unmount?(): void;
     bringToFront?(): void;
     setOrder?(order: number): void;
     dispose?(): void;
@@ -123,8 +128,18 @@ export interface NativeUIHost extends UIRenderMount {
     add(node: Node): void;
 }
 
+export interface UIServiceStats {
+    readonly routes: number;
+    readonly instances: number;
+    readonly cachedInstances: number;
+    readonly pendingSingletons: number;
+}
+
 export interface IUIService extends IDisposable {
-    register<TParams, TResult>(route: UIRoute<TParams, TResult>): void;
+    register<TParams, TResult>(
+        route: UIRoute<TParams, TResult>,
+        ownerScope?: LifetimeScope,
+    ): IDisposable;
     open<TParams, TResult>(
         routeId: string,
         params: TParams,
@@ -134,6 +149,7 @@ export interface IUIService extends IDisposable {
         options: NativeUIHostOptions,
         ownerScope: LifetimeScope,
     ): NativeUIHost;
+    stats(): UIServiceStats;
     closeTop(result?: unknown): boolean;
     closeRoute(routeId: string): void;
 }

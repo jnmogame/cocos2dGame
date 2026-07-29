@@ -26,6 +26,15 @@ export class TypedEventBus<TEvents extends object> implements IDisposable {
     private readonly listeners = new Map<string, Set<Listener<unknown>>>();
     private _disposed = false;
 
+    public constructor(
+        private readonly onListenerError: (
+            eventName: EventName<TEvents>,
+            error: unknown,
+        ) => void = (eventName, error) => {
+            console.error(`Event listener for "${eventName}" failed.`, error);
+        },
+    ) {}
+
     public get disposed(): boolean {
         return this._disposed;
     }
@@ -77,7 +86,22 @@ export class TypedEventBus<TEvents extends object> implements IDisposable {
         }
 
         for (const listener of Array.from(eventListeners)) {
-            listener(payload);
+            try {
+                listener(payload);
+            } catch (error: unknown) {
+                try {
+                    this.onListenerError(eventName, error);
+                } catch (handlerError: unknown) {
+                    try {
+                        console.error(
+                            `Event error handler for "${eventName}" failed.`,
+                            handlerError,
+                        );
+                    } catch {
+                        // Event delivery must continue for remaining listeners.
+                    }
+                }
+            }
         }
     }
 
