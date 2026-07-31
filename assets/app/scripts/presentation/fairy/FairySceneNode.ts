@@ -169,12 +169,6 @@ export class FairySceneNode extends Component implements FairySceneBindingSource
         }
     }
 
-    public lateUpdate(): void {
-        if (!EDITOR_NOT_IN_PREVIEW && this.runtimeRegistration) {
-            FairySceneRuntimeRegistry.sync(this);
-        }
-    }
-
     public onDisable(): void {
         this.previewGeneration += 1;
         this.editorPreview?.dispose();

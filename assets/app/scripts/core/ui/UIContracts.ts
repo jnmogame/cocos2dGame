@@ -1,6 +1,11 @@
 import type { Node } from 'cc';
 import { IDisposable } from '../lifecycle/Disposable';
 import { LifetimeScope } from '../lifecycle/LifetimeScope';
+import type {
+    ScopedUI,
+    UIContract,
+    UIRouteReference,
+} from './ScopedUI';
 
 export enum UILayer {
     Scene = 'scene',
@@ -60,6 +65,11 @@ export interface UIView<TParams = void> {
      * routes using the `instance` cache policy when the backend owns mounting.
      */
     unmount?(): void;
+    /**
+     * Called after onOpen/onRefresh so the presentation backend can run one
+     * layout pass once content has been bound.
+     */
+    settleLayout?(): void;
     bringToFront?(): void;
     setOrder?(order: number): void;
     dispose?(): void;
@@ -141,7 +151,12 @@ export interface IUIService extends IDisposable {
         ownerScope?: LifetimeScope,
     ): IDisposable;
     open<TParams, TResult>(
-        routeId: string,
+        route: UIContract<TParams, TResult>,
+        params: TParams,
+        ownerScope: LifetimeScope,
+    ): Promise<UIHandle<TResult>>;
+    open<TParams, TResult>(
+        route: UIRouteReference,
         params: TParams,
         ownerScope: LifetimeScope,
     ): Promise<UIHandle<TResult>>;
@@ -149,7 +164,14 @@ export interface IUIService extends IDisposable {
         options: NativeUIHostOptions,
         ownerScope: LifetimeScope,
     ): NativeUIHost;
+    scoped(ownerScope: LifetimeScope): ScopedUI;
     stats(): UIServiceStats;
+    hasRoute(route: UIRouteReference): boolean;
+    isOpen(route: UIRouteReference): boolean;
     closeTop(result?: unknown): boolean;
-    closeRoute(routeId: string): void;
+    close<TParams = void, TResult = void>(
+        route: UIContract<TParams, TResult> | UIRouteReference,
+        result?: TResult,
+    ): boolean;
+    closeRoute(routeId: string, result?: unknown): boolean;
 }

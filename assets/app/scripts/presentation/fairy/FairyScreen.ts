@@ -18,6 +18,11 @@ export interface FairyScreen<
     readonly packageId: string;
     readonly packageName: string;
     readonly componentName: string;
+    /**
+     * Default logical UI route generated from Package and Component names.
+     * Feature code consumes this value instead of duplicating string IDs.
+     */
+    readonly routeId: string;
     readonly url: string;
     readonly componentClass?: FairyComponentConstructor<TComponent>;
     readonly bind: () => void;
@@ -45,6 +50,12 @@ export function defineFairyScreen<
     }
     if (!screen.componentName.trim()) {
         throw new Error('Generated FairyGUI screen has no component name.');
+    }
+    if (!screen.routeId.startsWith('ui/')) {
+        throw new Error(
+            `Generated FairyGUI screen "${screen.packageName}/`
+            + `${screen.componentName}" has an invalid route id.`,
+        );
     }
     if (!screen.url.startsWith('ui://')) {
         throw new Error(

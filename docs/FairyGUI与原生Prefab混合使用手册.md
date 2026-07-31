@@ -79,17 +79,15 @@ npm run fairy:validate
 Prefab 实例放到 Host 下：
 
 ```ts
-import { instantiate, Prefab } from 'cc';
+import { instantiate } from 'cc';
 import {
-    assetKey,
     IAssetService,
     IUIService,
     LifetimeScope,
     UILayer,
     UIOrder,
 } from '../core/public';
-
-const HERO_PREFAB = assetKey('battle', 'units/hero', Prefab);
+import { NATIVE } from '../generated/NativeAssetCatalog.generated';
 
 async function installBattle(
     ui: IUIService,
@@ -102,7 +100,10 @@ async function installBattle(
         order: UIOrder.Default,
     }, scope);
 
-    const heroAsset = await assets.acquire(HERO_PREFAB, scope);
+    const heroAsset = await assets.acquire(
+        NATIVE.Battle.Units.Hero,
+        scope,
+    );
     const hero = instantiate(heroAsset.asset);
     units.add(hero);
 }
@@ -123,13 +124,11 @@ UI Camera 使用的 Layer；不要绕过 Host 把新实例挂到 `GRoot` 内部�
 
 ## 4. FairyGUI HUD
 
-HUD 仍然注册普通 Fairy 路由：
+HUD 仍然注册普通 Fairy 路由，但对业务公开强类型入口：
 
 ```ts
-context.ui.register(createFairyRoute(
-    context.fairy,
-    {
-        id: 'ui/battle-hud',
+export const BATTLE_HUD_UI =
+    defineFairyUIContract<BattleHudParams>({
         screen: FAIRY.Battle.BattleHUD,
         layer: UILayer.HUD,
         order: UIOrder.Default,
@@ -137,14 +136,17 @@ context.ui.register(createFairyRoute(
         cache: 'none',
         modal: false,
         layout: 'full-screen',
-    },
-), featureScope);
+    });
 
-await context.ui.open(
-    'ui/battle-hud',
-    undefined,
-    battleScope,
+context.ui.register(
+    createFairyRoute(context.fairy, BATTLE_HUD_UI),
+    featureScope,
 );
+
+const battleHudUI = context.ui
+    .scoped(battleScope)
+    .bind(BATTLE_HUD_UI);
+await battleHudUI.open(hudParams);
 ```
 
 因为 `HUD` 位于 `Scene` 之后，所以它天然显示在战斗单位上方。HUD 不需要知道单位
@@ -156,26 +158,19 @@ UseCase 或类型化领域事件通信。
 设置、背包或迁移中的旧页面可以保持原生 Prefab，并接入统一路由：
 
 ```ts
-import { Prefab } from 'cc';
-import { assetKey, UILayer } from '../core/public';
+import { UILayer } from '../core/public';
+import { NATIVE } from '../generated/NativeAssetCatalog.generated';
 import { createNativePrefabRoute } from '../presentation/ui';
-
-const SETTINGS_PREFAB = assetKey(
-    'common',
-    'ui/settings-panel',
-    Prefab,
-);
 
 context.ui.register(createNativePrefabRoute(
     context.assets,
     {
-        id: 'ui/settings',
         layer: UILayer.Window,
         order: 100,
         mode: 'singleton',
         cache: 'none',
         modal: true,
-        prefab: SETTINGS_PREFAB,
+        prefab: NATIVE.Common.Ui.SettingsPanel,
         createHooks: (scope) => ({
             onCreate: (node) => {
                 // 查找组件、绑定 Presenter；事件清理注册到 scope。
@@ -186,18 +181,16 @@ context.ui.register(createNativePrefabRoute(
 ```
 
 Prefab 资源引用、实例销毁、模态输入和路由关闭都由 Scope 统一回收。业务代码不要直接
-调用 `assetManager.releaseAsset()`。
+调用 `assetManager.releaseAsset()`。生成的 Prefab 键自带
+`ui/native/<bundle>/<path>` Route ID，因此普通页面不再手写 `id`；只有工具无法扫描的
+特殊运行时资源才允许显式定义。
 
 ## 6. 运行时调整顺序
 
 调整已打开页面：
 
 ```ts
-const handle = await context.ui.open(
-    'ui/battle-hud',
-    undefined,
-    battleScope,
-);
+const handle = await battleHudUI.open(hudParams);
 
 handle.setOrder(200);
 ```

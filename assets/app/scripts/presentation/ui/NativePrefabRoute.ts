@@ -6,6 +6,7 @@ import {
 import {
     AssetKey,
     IAssetService,
+    RoutedAssetKey,
 } from '../../core/assets/AssetTypes';
 import { LifetimeScope } from '../../core/lifecycle/LifetimeScope';
 import {
@@ -27,13 +28,13 @@ export interface NativePrefabViewHooks<TParams> {
 }
 
 export interface NativePrefabRouteDefinition<TParams> {
-    readonly id: string;
+    readonly id?: string;
     readonly layer: UILayer;
     readonly order?: number;
     readonly mode: UIInstanceMode;
     readonly cache: UICachePolicy;
     readonly modal?: boolean;
-    readonly prefab: AssetKey<Prefab>;
+    readonly prefab: AssetKey<Prefab> | RoutedAssetKey<Prefab>;
     readonly createHooks?: (
         scope: LifetimeScope,
     ) => NativePrefabViewHooks<TParams>;
@@ -89,8 +90,17 @@ export function createNativePrefabRoute<TParams, TResult = void>(
     assets: IAssetService,
     definition: NativePrefabRouteDefinition<TParams>,
 ): UIRoute<TParams, TResult> {
+    const id = definition.id
+        ?? ('routeId' in definition.prefab
+            ? definition.prefab.routeId
+            : undefined);
+    if (!id) {
+        throw new Error(
+            'Native Prefab UI requires an id or a generated routed Prefab key.',
+        );
+    }
     return {
-        id: definition.id,
+        id,
         layer: definition.layer,
         order: definition.order,
         mode: definition.mode,
@@ -99,7 +109,7 @@ export function createNativePrefabRoute<TParams, TResult = void>(
         create: async (scope) => {
             const handle = await assets.acquire(definition.prefab, scope);
             const node = instantiate(handle.asset);
-            node.name = node.name || `NativePrefab:${definition.id}`;
+            node.name = node.name || `NativePrefab:${id}`;
             return new NativePrefabView(
                 node,
                 scope,

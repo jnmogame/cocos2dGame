@@ -1,4 +1,4 @@
-import type { Node } from 'cc';
+import { Node } from 'cc';
 import type { GComponent } from 'fairygui-cc';
 import { DisposableAction, IDisposable } from '../../core/lifecycle/Disposable';
 import { LifetimeScope } from '../../core/lifecycle/LifetimeScope';
@@ -39,6 +39,11 @@ export interface FairySceneBindingSource {
 
 export interface FairySceneBinding extends IDisposable {
     activate(): void;
+    /**
+     * Applies the authored Cocos node transform to a designed-layout Fairy
+     * view. Call after external layout changes; transform changes sync
+     * automatically through Node events.
+     */
     sync(): void;
 }
 
@@ -211,6 +216,7 @@ export class FairySceneRuntime implements IFairySceneRuntime {
                 order: config.order,
                 modal: config.modal,
             });
+            view.settleLayout();
             return new RuntimeFairySceneBinding(
                 scope,
                 view,
@@ -265,6 +271,7 @@ export class FairySceneRuntime implements IFairySceneRuntime {
 class RuntimeFairySceneBinding implements FairySceneBinding {
     private _disposed = false;
     private activated = false;
+    private listening = false;
 
     public constructor(
         private readonly scope: LifetimeScope,
@@ -284,6 +291,8 @@ class RuntimeFairySceneBinding implements FairySceneBinding {
         }
         this.activated = true;
         this.source.setFairySceneView(this.view.component, this.scope);
+        this.bindTransformListeners();
+        this.sync();
     }
 
     public sync(): void {
@@ -299,10 +308,53 @@ class RuntimeFairySceneBinding implements FairySceneBinding {
             return;
         }
         this._disposed = true;
+        this.unbindTransformListeners();
         if (this.activated) {
             this.source.setFairySceneView();
             this.activated = false;
         }
         this.scope.dispose();
     }
+
+    private bindTransformListeners(): void {
+        if (this.listening
+            || this.layout !== 'designed'
+            || !this.sceneNode.isValid) {
+            return;
+        }
+        this.listening = true;
+        this.sceneNode.on(
+            Node.EventType.TRANSFORM_CHANGED,
+            this.handleTransformChanged,
+            this,
+        );
+        this.sceneNode.on(
+            Node.EventType.PARENT_CHANGED,
+            this.handleTransformChanged,
+            this,
+        );
+    }
+
+    private unbindTransformListeners(): void {
+        if (!this.listening) {
+            return;
+        }
+        this.listening = false;
+        if (this.sceneNode.isValid) {
+            this.sceneNode.off(
+                Node.EventType.TRANSFORM_CHANGED,
+                this.handleTransformChanged,
+                this,
+            );
+            this.sceneNode.off(
+                Node.EventType.PARENT_CHANGED,
+                this.handleTransformChanged,
+                this,
+            );
+        }
+    }
+
+    private readonly handleTransformChanged = (): void => {
+        this.sync();
+    };
 }

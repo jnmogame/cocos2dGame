@@ -42,9 +42,18 @@ const generatedRoot = join(
 );
 const generatedCodeRoot = join(generatedRoot, 'code');
 const fairyCatalogPath = join(generatedRoot, 'FairyCatalog.generated.ts');
+const sceneCatalogPath = join(generatedRoot, 'SceneCatalog.generated.ts');
 const editorCatalogPath = join(
     projectRoot,
     'fairygui.editor.generated.json',
+);
+const nativeCatalogPath = join(
+    projectRoot,
+    'assets',
+    'app',
+    'scripts',
+    'generated',
+    'NativeAssetCatalog.generated.ts',
 );
 
 function main() {
@@ -55,16 +64,27 @@ function main() {
     const packages = loadPackages(bundleRoot);
     validateDependencyClosure(packages);
     validateUniquePackageNames(packages);
+    validateUniqueFairyRouteIds(packages);
     const bindings = loadGeneratedBindings(packages, generatedCodeRoot);
+    const scenes = loadScenes(join(projectRoot, 'assets'));
+    const nativeAssets = loadNativeAssets(
+        join(projectRoot, 'assets', 'bundles'),
+    );
     const fairyCatalog = createFairyCatalog(packages, bindings);
+    const sceneCatalog = createSceneCatalog(scenes);
+    const nativeCatalog = createNativeAssetCatalog(nativeAssets);
     const editorCatalog = createEditorCatalog(packages);
 
     if (checkOnly) {
         assertGeneratedFile(fairyCatalogPath, fairyCatalog);
+        assertGeneratedFile(sceneCatalogPath, sceneCatalog);
+        assertGeneratedFile(nativeCatalogPath, nativeCatalog);
         assertGeneratedFile(editorCatalogPath, editorCatalog);
     } else {
         mkdirSync(dirname(fairyCatalogPath), { recursive: true });
         writeFileSync(fairyCatalogPath, fairyCatalog, 'utf8');
+        writeFileSync(sceneCatalogPath, sceneCatalog, 'utf8');
+        writeFileSync(nativeCatalogPath, nativeCatalog, 'utf8');
         writeFileSync(editorCatalogPath, editorCatalog, 'utf8');
     }
 
@@ -73,7 +93,9 @@ function main() {
             ? 'offline generated validation'
             : checkOnly ? 'validation' : 'sync'} passed: `
         + `${packages.length} packages, ${countDependencies(packages)} dependency edges, `
-        + `${countGeneratedComponents(bindings)} generated components.`,
+        + `${countGeneratedComponents(bindings)} generated components, `
+        + `${scenes.length} Creator scenes, `
+        + `${nativeAssets.length} native assets.`,
     );
 }
 
@@ -195,7 +217,12 @@ function parsePackage(file, root) {
                 component.id,
                 component,
             ])).values(),
-        ).sort((left, right) => left.name.localeCompare(right.name, 'zh-CN')),
+        )
+            .map((component) => ({
+                ...component,
+                routeId: createFairyRouteId(name, component.name),
+            }))
+            .sort((left, right) => left.name.localeCompare(right.name, 'zh-CN')),
         path: toPosix(relative(root, file)).replace(/\.bin$/u, ''),
     };
 }
@@ -493,6 +520,26 @@ function validateUniquePackageNames(packages) {
     }
 }
 
+function validateUniqueFairyRouteIds(packages) {
+    const routes = new Map();
+    for (const pkg of packages) {
+        for (const component of pkg.components) {
+            const existing = routes.get(component.routeId);
+            if (existing) {
+                fail(
+                    `Generated FairyGUI route id "${component.routeId}" collides: `
+                    + `"${existing}" and "${pkg.name}/${component.name}". Rename `
+                    + 'one Package or exported Component.',
+                );
+            }
+            routes.set(
+                component.routeId,
+                `${pkg.name}/${component.name}`,
+            );
+        }
+    }
+}
+
 function assertNoCycles(packages, byId) {
     const visiting = new Set();
     const visited = new Set();
@@ -663,14 +710,18 @@ function createFairyCatalog(packages, bindings) {
         }
     }
 
+    const residentPackages = new Set(syncConfig.residentPackages ?? []);
     const definitions = [];
     for (let packageIndex = 0; packageIndex < packages.length; packageIndex += 1) {
         const pkg = packages[packageIndex];
+        const resident = residentPackages.has(pkg.name)
+            || residentPackages.has(pkg.path);
         definitions.push(
             `const PACKAGE_${packageIndex} = defineFairyPackage({`,
             `    id: ${JSON.stringify(`fairy:generated:${pkg.id}`)},`,
             "    bundle: 'fairy-ui',",
             `    path: ${JSON.stringify(pkg.path)},`,
+            ...(resident ? ['    resident: true,'] : []),
             '});',
             '',
         );
@@ -714,6 +765,7 @@ function createFairyCatalog(packages, bindings) {
                 `            packageId: ${JSON.stringify(pkg.id)},`,
                 `            packageName: ${JSON.stringify(pkg.name)},`,
                 `            componentName: ${JSON.stringify(component.name)},`,
+                `            routeId: ${JSON.stringify(component.routeId)},`,
                 `            url: ${JSON.stringify(component.url)},`,
             );
             if (generated) {
@@ -748,6 +800,300 @@ function createFairyCatalog(packages, bindings) {
         'export type FairyCatalog = typeof FAIRY;',
         '',
     ].join('\n');
+}
+
+const NATIVE_ASSET_TYPE_BY_EXTENSION = new Map([
+    ['.prefab', { type: 'Prefab', route: true }],
+    ['.mp3', { type: 'AudioClip' }],
+    ['.wav', { type: 'AudioClip' }],
+    ['.ogg', { type: 'AudioClip' }],
+    ['.json', { type: 'JsonAsset' }],
+    ['.txt', { type: 'TextAsset' }],
+    ['.bin', { type: 'BufferAsset' }],
+    ['.png', { type: 'SpriteFrame', suffix: '/spriteFrame' }],
+    ['.jpg', { type: 'SpriteFrame', suffix: '/spriteFrame' }],
+    ['.jpeg', { type: 'SpriteFrame', suffix: '/spriteFrame' }],
+    ['.webp', { type: 'SpriteFrame', suffix: '/spriteFrame' }],
+]);
+
+function loadNativeAssets(bundlesRoot) {
+    if (!existsSync(bundlesRoot)) {
+        return [];
+    }
+    const assets = [];
+    for (const entry of readdirSync(bundlesRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) {
+            continue;
+        }
+        const directory = join(bundlesRoot, entry.name);
+        const metaPath = `${directory}.meta`;
+        if (!existsSync(metaPath)) {
+            continue;
+        }
+        let meta;
+        try {
+            meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+        } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            fail(`Invalid Creator Bundle meta "${metaPath}": ${reason}`);
+        }
+        if (meta?.userData?.isBundle !== true) {
+            continue;
+        }
+        const bundle = typeof meta.userData.bundleName === 'string'
+            && meta.userData.bundleName.trim()
+            ? meta.userData.bundleName
+            : entry.name;
+        if (bundle === 'fairy-ui') {
+            continue;
+        }
+        for (const file of walkFiles(directory)) {
+            const extension = extname(file).toLocaleLowerCase('en-US');
+            const mapping = NATIVE_ASSET_TYPE_BY_EXTENSION.get(extension);
+            if (!mapping) {
+                continue;
+            }
+            const sourcePath = toPosix(relative(directory, file));
+            const pathWithoutExtension = sourcePath.slice(
+                0,
+                sourcePath.length - extension.length,
+            );
+            assets.push({
+                bundle,
+                sourcePath,
+                path: `${pathWithoutExtension}${mapping.suffix ?? ''}`,
+                catalogPath: pathWithoutExtension,
+                type: mapping.type,
+                routeId: mapping.route
+                    ? createNativePrefabRouteId(bundle, pathWithoutExtension)
+                    : undefined,
+            });
+        }
+    }
+    return assets.sort((left, right) => (
+        `${left.bundle}/${left.catalogPath}`
+            .localeCompare(
+                `${right.bundle}/${right.catalogPath}`,
+                'zh-CN',
+            )
+    ));
+}
+
+function createNativeAssetCatalog(assets) {
+    if (assets.length === 0) {
+        return [
+            '// This file is generated by tools/sync-fairygui.mjs. Do not edit.',
+            '',
+            'export const NATIVE = {} as const;',
+            '',
+            'export type NativeAssetCatalog = typeof NATIVE;',
+            '',
+        ].join('\n');
+    }
+
+    const types = Array.from(new Set(assets.map((asset) => asset.type))).sort();
+    const needsRoute = assets.some((asset) => asset.routeId);
+    const root = { children: new Map() };
+    for (const asset of assets) {
+        const segments = [
+            asset.bundle,
+            ...asset.catalogPath.split('/'),
+        ].map(toCatalogSegment);
+        let current = root;
+        for (let index = 0; index < segments.length; index += 1) {
+            const segment = segments[index];
+            const leaf = index === segments.length - 1;
+            const existing = current.children.get(segment);
+            if (leaf) {
+                if (existing) {
+                    fail(
+                        `Native asset catalog key collision at "`
+                        + `${segments.join('.')}": ${asset.sourcePath}.`,
+                    );
+                }
+                current.children.set(segment, { asset });
+                continue;
+            }
+            if (existing?.asset) {
+                fail(
+                    `Native asset catalog path collides with an asset at "`
+                    + `${segments.slice(0, index + 1).join('.')}".`,
+                );
+            }
+            const next = existing ?? { children: new Map() };
+            current.children.set(segment, next);
+            current = next;
+        }
+    }
+
+    const lines = [
+        '// This file is generated by tools/sync-fairygui.mjs. Do not edit.',
+        '',
+        'import {',
+        ...types.map((type) => `    ${type},`),
+        "} from 'cc';",
+        'import {',
+        '    assetKey,',
+        ...(needsRoute ? ['    routedAssetKey,'] : []),
+        "} from '../core/assets/AssetTypes';",
+        '',
+        `export const NATIVE = ${renderNativeCatalogNode(root, 0)} as const;`,
+        '',
+        'export type NativeAssetCatalog = typeof NATIVE;',
+        '',
+    ];
+    return lines.join('\n');
+}
+
+function renderNativeCatalogNode(node, depth) {
+    const indent = '    '.repeat(depth);
+    const childIndent = '    '.repeat(depth + 1);
+    const lines = ['{'];
+    for (const [name, child] of node.children) {
+        if (child.asset) {
+            const asset = child.asset;
+            const key = `assetKey(${JSON.stringify(asset.bundle)}, `
+                + `${JSON.stringify(asset.path)}, ${asset.type})`;
+            const expression = asset.routeId
+                ? `routedAssetKey(${key}, ${JSON.stringify(asset.routeId)})`
+                : key;
+            lines.push(
+                `${childIndent}${JSON.stringify(name)}: ${expression},`,
+            );
+        } else {
+            const nested = renderNativeCatalogNode(child, depth + 1);
+            lines.push(
+                `${childIndent}${JSON.stringify(name)}: ${nested},`,
+            );
+        }
+    }
+    lines.push(`${indent}}`);
+    return lines.join('\n');
+}
+
+function toCatalogSegment(value) {
+    const normalized = toRouteSegment(value);
+    const result = normalized
+        .split('-')
+        .filter(Boolean)
+        .map((segment) => (
+            segment.charAt(0).toLocaleUpperCase('en-US') + segment.slice(1)
+        ))
+        .join('');
+    return /^\p{N}/u.test(result) ? `_${result}` : result;
+}
+
+function createNativePrefabRouteId(bundle, path) {
+    return [
+        'ui',
+        'native',
+        toRouteSegment(bundle),
+        ...path.split('/').map(toRouteSegment),
+    ].join('/');
+}
+
+function loadScenes(assetsRoot) {
+    const scenes = walkFiles(assetsRoot)
+        .filter((file) => extname(file) === '.scene')
+        .map((file) => {
+            const sceneName = basename(file, '.scene');
+            const bundle = findOwningBundle(file, assetsRoot);
+            return {
+                id: `scene/${toRouteSegment(sceneName)}`,
+                sceneName,
+                bundle,
+                path: toPosix(relative(assetsRoot, file)),
+            };
+        })
+        .sort((left, right) => left.path.localeCompare(right.path, 'zh-CN'));
+
+    const names = new Map();
+    const ids = new Map();
+    for (const scene of scenes) {
+        const sameName = names.get(scene.sceneName);
+        if (sameName) {
+            fail(
+                `Creator Scene name "${scene.sceneName}" is duplicated at `
+                + `"${sameName.path}" and "${scene.path}". Scene names must be `
+                + 'unique because director.loadScene resolves them by name.',
+            );
+        }
+        const sameId = ids.get(scene.id);
+        if (sameId) {
+            fail(
+                `Generated Scene route id "${scene.id}" collides: `
+                + `"${sameId.path}" and "${scene.path}". Rename one Scene.`,
+            );
+        }
+        names.set(scene.sceneName, scene);
+        ids.set(scene.id, scene);
+    }
+    return scenes;
+}
+
+function findOwningBundle(file, assetsRoot) {
+    let directory = dirname(file);
+    while (directory !== assetsRoot) {
+        const metaPath = `${directory}.meta`;
+        if (existsSync(metaPath)) {
+            let meta;
+            try {
+                meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+            } catch (error) {
+                const reason = error instanceof Error
+                    ? error.message
+                    : String(error);
+                fail(`Invalid Creator directory meta "${metaPath}": ${reason}`);
+            }
+            if (meta?.userData?.isBundle === true) {
+                const bundleName = meta.userData.bundleName;
+                return typeof bundleName === 'string' && bundleName.trim()
+                    ? bundleName
+                    : basename(directory);
+            }
+        }
+        const parent = dirname(directory);
+        if (parent === directory) {
+            break;
+        }
+        directory = parent;
+    }
+    return undefined;
+}
+
+function createSceneCatalog(scenes) {
+    const lines = [
+        '// This file is generated by tools/sync-fairygui.mjs. Do not edit.',
+        '',
+        'export const SCENE = {',
+    ];
+    for (const scene of scenes) {
+        lines.push(
+            `    ${JSON.stringify(scene.sceneName)}: {`,
+            `        id: ${JSON.stringify(scene.id)},`,
+            `        sceneName: ${JSON.stringify(scene.sceneName)},`,
+        );
+        if (scene.bundle) {
+            lines.push(`        bundle: ${JSON.stringify(scene.bundle)},`);
+        }
+        lines.push('    },');
+    }
+    lines.push(
+        '} as const;',
+        '',
+        'export const SCENE_ROUTES = [',
+    );
+    for (const scene of scenes) {
+        lines.push(`    SCENE[${JSON.stringify(scene.sceneName)}],`);
+    }
+    lines.push(
+        '] as const;',
+        '',
+        'export type SceneCatalog = typeof SCENE;',
+        'export type SceneId = SceneCatalog[keyof SceneCatalog][\'id\'];',
+        '',
+    );
+    return lines.join('\n');
 }
 
 function toGeneratedImport(relativePath) {
@@ -838,6 +1184,30 @@ function countGeneratedComponents(bindings) {
     return count;
 }
 
+function createFairyRouteId(packageName, componentName) {
+    const packageSegment = toRouteSegment(packageName);
+    const componentSegment = toRouteSegment(componentName);
+    return packageSegment === componentSegment
+        ? `ui/${componentSegment}`
+        : `ui/${packageSegment}/${componentSegment}`;
+}
+
+function toRouteSegment(value) {
+    const segment = value
+        .normalize('NFKC')
+        .replace(/([A-Z]+)([A-Z][a-z])/gu, '$1-$2')
+        .replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, '$1-$2')
+        .replace(/[\s_]+/gu, '-')
+        .replace(/[^\p{L}\p{N}-]+/gu, '-')
+        .replace(/-+/gu, '-')
+        .replace(/^-|-$/gu, '')
+        .toLocaleLowerCase('en-US');
+    if (!segment) {
+        fail(`Cannot generate a route id from "${value}".`);
+    }
+    return segment;
+}
+
 function readSyncConfig(root) {
     const path = join(root, 'fairygui.config.json');
     if (!existsSync(path)) {
@@ -862,9 +1232,18 @@ function readSyncConfig(root) {
         ))) {
         fail('fairygui.config.json entries must be non-empty strings.');
     }
+    const residentPackages = Array.isArray(config.residentPackages)
+        ? config.residentPackages
+        : [];
+    if (residentPackages.some((entry) => (
+        typeof entry !== 'string' || !entry.trim()
+    ))) {
+        fail('fairygui.config.json residentPackages must be non-empty strings.');
+    }
     return {
         source: config.source,
         entries: config.entries,
+        residentPackages: residentPackages.map((entry) => entry.trim()),
     };
 }
 

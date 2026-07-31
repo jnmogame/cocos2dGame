@@ -92,6 +92,7 @@ Node onDisable / onDestroy / Scene 卸载
 ├─ 同步发布资源并生成目录
 ├─ 校验 FairyGUI 生成物
 ├─ 显示当前配置
+├─ 项目配置
 ├─ 创建 FairyGUI Scene 节点
 ├─ 刷新 Scene 预览
 └─ 清除 Scene 预览
@@ -109,8 +110,9 @@ Node onDisable / onDestroy / Scene 卸载
 }
 ```
 
+可在“项目配置”面板填写 `source`、扫描 `.bin` Package、选择入口，然后点击“保存并同步”。
 `source` 指向 FairyGUI 工程根目录，目录内同时包含 `code` 和 `publish`。
-在 FairyGUI Editor 重新发布后，执行菜单“同步发布资源并生成目录”，或执行：
+在 FairyGUI Editor 重新发布后，也可直接执行：
 
 ```powershell
 npm run fairy:sync
@@ -252,7 +254,11 @@ Layer 永远优先于 Order。例如 `HUD/-1000` 仍在 `Scene/10000` 前面。
 - 不进入构建；
 - 不进入运行时 `AssetService` 引用计数；
 - 修改 Package 或 Component 后可随时重建；
-- 清除预览不会清除 `FairySceneNode` 的序列化配置。
+- 清除预览不会清除 `FairySceneNode` 的序列化配置；
+- `Designed` 模式下拖动、缩放、旋转或改变父节点时，预览实时跟随作者节点。
+
+预览内部使用带 `DontSave` 的镜像 Host 监听作者节点的 Transform、Parent 和 Layer。
+FairyGUI 自身仍维护组件内部的局部变换，两套 Transform 不会相互覆盖。
 
 刷新方法：
 
@@ -342,21 +348,29 @@ FairyGUI 和原生 Prefab 最终都挂入 `FairyGUIService` 管理的统一显�
 
 1. UI 设计师在 FairyGUI Editor 创建 Package 和导出 Component。
 2. 同时发布资源到 `publish`、生成代码到 `code`。
-3. 程序执行同步，自动补齐依赖和生成目录。
-4. 程序执行校验。
+3. 程序执行 `npm.cmd run fairy:sync`，自动补齐依赖和生成目录。
+4. 程序执行 `npm.cmd run scene-ui:new -- Package/Component`，例如
+   `npm.cmd run scene-ui:new -- MainMenu/MainMenu`。
 5. 场景设计师在 Creator 创建 `FairySceneNode`。
 6. 选择 `.bin` 和 Component。
-7. 设置 Layer、Order 和 Layout。
-8. 在 Cocos Scene 面板验证构图。
-9. 在 Web Preview 验证输入、分辨率、安全区和真实层级。
-10. 在目标平台验证构建、内存和 Scene 切换释放。
+7. 在 Scene 节点上挂生成的 `MainMenuController`，并把 `FairySceneNode` 拖入属性。
+8. 设置 Layer、Order 和 Layout。
+9. 在 Cocos Scene 面板验证构图。
+10. 在 Web Preview 验证输入、分辨率、安全区和真实层级。
+11. 在目标平台验证构建、内存和 Scene 切换释放。
+
+`scene-ui:new` 读取 `FairyCatalog.generated.ts`。推荐使用 `Package/Component`
+精确匹配；只有 Component 名全项目唯一时才使用单名，例如
+`npm.cmd run scene-ui:new -- MainMenu`。当 Package 和 Component 名不同，例如
+`Battle/BattleHUD`，脚手架目录会使用 `battle-battle-hud`，避免不同 Package 的同名
+Component 互相覆盖；`MainMenu/MainMenu` 仍生成 `main-menu`。
 
 ### FairyGUI 内容更新
 
 1. FairyGUI Editor 重新发布。
 2. 执行“同步发布资源并生成目录”。
-3. 等待 Creator 资源导入和脚本编译完成。
-4. 执行“刷新 Scene 预览”。
+3. 扩展自动刷新 AssetDB、等待脚本编译并刷新当前 Scene 预览。
+4. 若自动预览刷新失败，可手工执行“刷新 Scene 预览”。
 5. 若 Component 被删除或改名，重新在 Inspector 选择。
 6. 执行 `fairy:validate`。
 
@@ -372,8 +386,10 @@ FairyGUI 和原生 Prefab 最终都挂入 `FairyGUIService` 管理的统一显�
 
 ```ts
 import { _decorator, Component } from 'cc';
-import { FAIRY } from '../generated/fairy/FairyCatalog.generated';
-import { FairySceneNode } from '../presentation/fairy';
+import type { AppContext } from '../bootstrap/AppContext';
+import type { LifetimeScope } from '../core/lifecycle/LifetimeScope';
+import { FairySceneNode, FairyViewScope } from '../presentation/fairy';
+import { MAIN_MENU_SCREEN, type MainMenuView } from './MainMenuUI';
 
 const { ccclass, property } = _decorator;
 
@@ -382,25 +398,24 @@ export class MainMenuController extends Component {
     @property(FairySceneNode)
     private fairyNode!: FairySceneNode;
 
-    private readySubscription?: ReturnType<FairySceneNode['onReady']>;
-
-    protected onLoad(): void {
-        this.readySubscription = this.fairyNode.onReady(
-            FAIRY.MainMenu.MainMenu,
+    public initialize(context: AppContext, sceneScope: LifetimeScope): void {
+        sceneScope.own(this.fairyNode.onReady(
+            MAIN_MENU_SCREEN,
             (view, scope) => {
-                view.m_startBtn.onClick(this.onStart, this);
-                scope.defer(() => view.m_startBtn.offClick(this.onStart, this));
+                this.bindMainMenu(context, view, new FairyViewScope(scope));
             },
-        );
+        ));
     }
 
-    protected onDestroy(): void {
-        this.readySubscription?.dispose();
+    private bindMainMenu(
+        context: AppContext,
+        view: MainMenuView,
+        viewScope: FairyViewScope,
+    ): void {
+        viewScope.onClick(view.m_startBtn, () => {
+            void context.sceneFlow.go('scene/game');
+        });
     }
-
-    private readonly onStart = (): void => {
-        // 调用 Feature UseCase，不在这里加载或销毁 Package。
-    };
 }
 ```
 
@@ -442,6 +457,13 @@ npm.cmd run fairy:sync
 - 扩展已经刷新；
 - 执行一次“刷新 Scene 预览”。
 
+### 移动 FairySceneNode 时预览没有跟随
+
+先确认 `Layout` 为 `Designed`；`FullScreen`、`SafeArea` 和 `Center` 在运行时按布局规则
+定位，本来就不以 Scene Node Transform 作为最终位置。`Designed` 应实时同步位置、
+缩放、Z 旋转、父节点和 Layer。若刚更新框架代码，等待 Creator 脚本编译后执行一次
+“刷新 Scene 预览”；仍显示旧行为时重新加载 `FairyGUI Tools` 扩展或重启 Creator。
+
 ### 运行时提示没有 Package
 
 Scene 中保存的是 Package 路径，不带 `.bin`。不要手工修改隐藏字段。重新选择 `.bin`
@@ -470,9 +492,9 @@ Order 只比较同一个 Layer。先确认两个对象的 Layer 相同。跨 Lay
 
 ### 保存后出现很多 FairyGUI 子节点
 
-正常实现不会发生。预览根节点名为 `__FairyScenePreview__`，带 `DontSave` 和
-`HideInHierarchy`。如果 Scene 文件中出现它，先清除预览，确认没有手工移除这些标志，
-然后重新加载扩展。
+正常实现不会发生。预览节点名为 `__FairyScenePreviewHost__` 和
+`__FairyScenePreview__`，带 `DontSave` 和 `HideInHierarchy`。如果 Scene 文件中出现
+它们，先清除预览，确认没有手工移除这些标志，然后重新加载扩展。
 
 ## 13. 发布前验收
 
@@ -486,7 +508,7 @@ Order 只比较同一个 Layer。先确认两个对象的 Layer 相同。跨 Lay
 - Web Preview 可以点击；
 - 目标原生平台或小游戏平台构建通过；
 - 构建产物中的 `fairy-ui` Bundle 内容和版本 Hash 正确；
-- Scene 文件中没有 `__FairyScenePreview__`。
+- Scene 文件中没有 `__FairyScenePreviewHost__` 或 `__FairyScenePreview__`。
 
 ## 14. 关键实现文件
 

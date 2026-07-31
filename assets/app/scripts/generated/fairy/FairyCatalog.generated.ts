@@ -7,10 +7,27 @@ import {
 import {
     defineFairyPackage,
 } from '../../presentation/fairy/FairyPackageService';
-import BINDER_0 from "./code/MainMenu/MainMenuBinder";
-import COMPONENT_0_0 from "./code/MainMenu/UI_MainMenu";
+import BINDER_0 from "./code/Common/CommonBinder";
+import COMPONENT_0_0 from "./code/Common/UI_Dialog";
+import BINDER_1 from "./code/Game/GameBinder";
+import COMPONENT_1_0 from "./code/Game/UI_Game";
+import BINDER_2 from "./code/MainMenu/MainMenuBinder";
+import COMPONENT_2_0 from "./code/MainMenu/UI_MainMenu";
 
 const PACKAGE_0 = defineFairyPackage({
+    id: "fairy:generated:132qvuca",
+    bundle: 'fairy-ui',
+    path: "Common",
+    resident: true,
+});
+
+const PACKAGE_1 = defineFairyPackage({
+    id: "fairy:generated:1sq7tco7",
+    bundle: 'fairy-ui',
+    path: "Game",
+});
+
+const PACKAGE_2 = defineFairyPackage({
     id: "fairy:generated:0f94ks39",
     bundle: 'fairy-ui',
     path: "MainMenu",
@@ -20,21 +37,56 @@ const BIND_0 = bindFairyOnce(() => {
     BINDER_0.bindAll();
 });
 
+const BIND_1 = bindFairyOnce(() => {
+    BINDER_1.bindAll();
+});
+
+const BIND_2 = bindFairyOnce(() => {
+    BINDER_2.bindAll();
+});
+
 export const FAIRY = {
+    "Common": {
+        "Dialog": defineFairyScreen({
+            package: PACKAGE_0,
+            packageId: "132qvuca",
+            packageName: "Common",
+            componentName: "Dialog",
+            routeId: "ui/common/dialog",
+            url: "ui://132qvucatdk10",
+            componentClass: COMPONENT_0_0,
+            bind: BIND_0,
+        }),
+    },
+    "Game": {
+        "Game": defineFairyScreen({
+            package: PACKAGE_1,
+            packageId: "1sq7tco7",
+            packageName: "Game",
+            componentName: "Game",
+            routeId: "ui/game",
+            url: "ui://1sq7tco7tdk10",
+            componentClass: COMPONENT_1_0,
+            bind: BIND_1,
+        }),
+    },
     "MainMenu": {
         "MainMenu": defineFairyScreen({
-            package: PACKAGE_0,
+            package: PACKAGE_2,
             packageId: "0f94ks39",
             packageName: "MainMenu",
             componentName: "MainMenu",
+            routeId: "ui/main-menu",
             url: "ui://0f94ks39ns2v2",
-            componentClass: COMPONENT_0_0,
-            bind: BIND_0,
+            componentClass: COMPONENT_2_0,
+            bind: BIND_2,
         }),
     },
 } as const;
 
 export const FAIRY_SCREEN_INDEX = {
+    "132qvuca/Dialog": FAIRY["Common"]["Dialog"],
+    "1sq7tco7/Game": FAIRY["Game"]["Game"],
     "0f94ks39/MainMenu": FAIRY["MainMenu"]["MainMenu"],
 } as const;
 

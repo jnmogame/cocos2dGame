@@ -1,8 +1,9 @@
 import {
     FairySceneNode,
-    IFairyGUIService,
     createFairyRoute,
 } from '../assets/app/scripts/presentation/fairy';
+import type { IFairyGUIService } from
+    '../assets/app/scripts/presentation/fairy/FairyGUIService';
 import { FAIRY } from
     '../assets/app/scripts/generated/fairy/FairyCatalog.generated';
 import {
@@ -20,7 +21,6 @@ export function createMainMenuRoute(
     fairy: IFairyGUIService,
 ): ReturnType<typeof createFairyRoute> {
     return createFairyRoute(fairy, {
-        id: 'ui/main-menu',
         screen: FAIRY.MainMenu.MainMenu,
         layer: UILayer.Window,
         mode: 'singleton' satisfies UIInstanceMode,

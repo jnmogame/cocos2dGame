@@ -8,9 +8,14 @@
     "fairy:sync": "node tools/sync-fairygui.mjs",
     "fairy:validate": "node tools/sync-fairygui.mjs --check",
     "fairy:validate:generated": "node tools/sync-fairygui.mjs --check-generated",
+    "feature:new": "node tools/create-feature.mjs",
+    "scene-ui:new": "node tools/create-scene-ui.mjs",
+    "feature:sync": "node tools/generate-feature-catalog.mjs",
+    "feature:validate": "node tools/generate-feature-catalog.mjs --check",
+    "editor:validate": "node tools/validate-editor-extension.mjs",
     "typecheck": "tsc --noEmit",
     "test:core": "node tools/run-core-tests.mjs",
-    "verify:portable": "npm run test:core && npm run fairy:validate:generated",
+    "verify:portable": "npm run test:core && npm run fairy:validate:generated && npm run feature:validate && npm run editor:validate",
     "verify": "npm run typecheck && npm run verify:portable"
   },
   "dependencies": {

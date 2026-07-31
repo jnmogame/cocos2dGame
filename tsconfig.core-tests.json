@@ -26,6 +26,7 @@
     "tests/core.spec.ts",
     "tests/fairy-package.spec.ts",
     "tests/scene-flow.spec.ts",
+    "tests/usability.typecheck.ts",
     "tests/ui-service.spec.ts",
     "tests/runtime-mocks/cc/index.ts",
     "tests/runtime-mocks/fairygui-cc/index.ts"

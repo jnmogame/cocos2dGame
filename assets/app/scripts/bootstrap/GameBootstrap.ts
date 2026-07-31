@@ -18,8 +18,10 @@ import type { ScreenSnapshot } from '../core/screen/ScreenAdapter';
 import { installFeatureSet } from '../core/feature/FeatureInstaller';
 import { LifetimeScope } from '../core/lifecycle/LifetimeScope';
 import { AppContext, createAppContext } from './AppContext';
+import { AppSceneController } from './AppSceneController';
+import { SCENE_ROUTES } from '../generated/fairy/SceneCatalog.generated';
 import { GAME_RUNTIME, GAME_SCREEN } from './GameDefinitions';
-import { GAME_FEATURES } from './GameFeatures';
+import { GAME_ENTRY_SCENE, GAME_FEATURES } from './GameFeatures';
 const { ccclass } = _decorator;
 
 export enum GameBootstrapState {
@@ -186,13 +188,28 @@ export class GameBootstrap extends Component {
                 recoverable,
                 sceneCommitted,
             });
-            if (!recoverable) {
-                this.failRuntime(
-                    context,
-                    error,
-                    `scene:${to}`,
-                );
+            if (recoverable) {
+                return;
             }
+            // Physical Scene commits cannot roll back. Recover by re-entering
+            // the configured entry Scene unless that transition itself failed.
+            if (sceneCommitted && to !== GAME_ENTRY_SCENE.id) {
+                void context.sceneFlow.go(GAME_ENTRY_SCENE).catch(
+                    (recoveryError: unknown) => {
+                        this.failRuntime(
+                            context,
+                            recoveryError,
+                            `scene-recovery:${to}`,
+                        );
+                    },
+                );
+                return;
+            }
+            this.failRuntime(
+                context,
+                error,
+                `scene:${to}`,
+            );
         }, scope);
 
         /*
@@ -205,7 +222,18 @@ export class GameBootstrap extends Component {
          * Keep business code out of GameBootstrap. This method is only the
          * asynchronous assembly boundary for the application.
          */
+        context.sceneFlow.registerCatalog(SCENE_ROUTES, scope);
+        for (const scene of SCENE_ROUTES) {
+            context.sceneFlow.configure(scene, {
+                install: (sceneScope) => this.installSceneControllers(
+                    context,
+                    sceneScope,
+                ),
+            }, scope);
+        }
         await installFeatureSet(GAME_FEATURES, context, scope);
+        await context.sceneFlow.go(GAME_ENTRY_SCENE);
+
         context.logger.info('Application features initialized.', {
             designWidth: GAME_SCREEN.designWidth,
             designHeight: GAME_SCREEN.designHeight,
@@ -229,6 +257,22 @@ export class GameBootstrap extends Component {
         context.logger.error('Application entered the failed state.', error, {
             source,
         });
+    }
+
+    private async installSceneControllers(
+        context: AppContext,
+        sceneScope: LifetimeScope,
+    ): Promise<void> {
+        const scene = director.getScene();
+        if (!scene) {
+            throw new Error(
+                'Cannot install Scene controllers without an active Scene.',
+            );
+        }
+        const controllers = scene.getComponentsInChildren(AppSceneController);
+        for (const controller of controllers) {
+            await controller.initialize(context, sceneScope);
+        }
     }
 
     private readonly handleAppHide = (): void => {

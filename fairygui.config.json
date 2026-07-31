@@ -2,6 +2,11 @@
   "schemaVersion": 2,
   "source": "../../SGOLUIProject",
   "entries": [
+    "Common",
+    "Game",
     "MainMenu"
+  ],
+  "residentPackages": [
+    "Common"
   ]
 }

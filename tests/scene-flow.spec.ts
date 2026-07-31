@@ -163,10 +163,40 @@ async function testScopedRouteRegistration(): Promise<void> {
     appScope.dispose();
 }
 
+async function testGeneratedSceneCatalogConfiguration(): Promise<void> {
+    const appScope = new LifetimeScope('generated-scenes-app');
+    const catalogScope = appScope.createChild('generated-scenes');
+    const featureScope = appScope.createChild('feature-hooks');
+    const events = new TypedEventBus<SceneFlowEvents>();
+    const scene = new SceneFlowService(appScope, new UnusedAssets(), events);
+    const mainMenu = {
+        id: 'scene/main-menu',
+    } as const;
+    let installed = false;
+
+    scene.registerCatalog([mainMenu], catalogScope);
+    scene.configure(mainMenu, {
+        install: () => {
+            installed = true;
+        },
+    }, featureScope);
+    await scene.go(mainMenu);
+
+    assert(installed, 'Feature configures an auto-registered generated Scene');
+    assert(
+        scene.currentRoute === mainMenu.id,
+        'generated Scene descriptor navigates without manually reading .id',
+    );
+    scene.dispose();
+    events.dispose();
+    appScope.dispose();
+}
+
 async function run(): Promise<void> {
     await testRecoverableLogicalFailure();
     await testCommittedSceneFailureIsFatal();
     await testScopedRouteRegistration();
+    await testGeneratedSceneCatalogConfiguration();
     console.log('Scene flow recovery tests passed.');
 }
 

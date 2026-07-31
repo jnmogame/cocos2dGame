@@ -5,6 +5,19 @@
   "title": "FairyGUI Tools",
   "description": "FairyGUI resource synchronization and generated catalog validation for this project.",
   "main": "./dist/main.js",
+  "panels": {
+    "config": {
+      "title": "FairyGUI 项目配置",
+      "type": "dockable",
+      "main": "./dist/panels/config.js",
+      "size": {
+        "min-width": 520,
+        "min-height": 360,
+        "width": 720,
+        "height": 560
+      }
+    }
+  },
   "author": "NewProject",
   "editor": ">=3.8.0 <3.9.0",
   "contributions": {
@@ -23,6 +36,11 @@
         "path": "i18n:menu.develop/FairyGUI",
         "label": "显示当前配置",
         "message": "show-config"
+      },
+      {
+        "path": "i18n:menu.develop/FairyGUI",
+        "label": "项目配置",
+        "message": "open-config"
       },
       {
         "path": "i18n:menu.develop/FairyGUI",
@@ -54,6 +72,26 @@
       "show-config": {
         "methods": [
           "showConfig"
+        ]
+      },
+      "get-config": {
+        "methods": [
+          "getConfig"
+        ]
+      },
+      "save-config": {
+        "methods": [
+          "saveConfig"
+        ]
+      },
+      "scan-packages": {
+        "methods": [
+          "scanPackages"
+        ]
+      },
+      "open-config": {
+        "methods": [
+          "openConfig"
         ]
       },
       "create-scene-node": {

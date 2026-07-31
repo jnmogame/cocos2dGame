@@ -16,6 +16,12 @@ import {
     UIServiceStats,
     UIView,
 } from './UIContracts';
+import {
+    ScopedUI,
+    UIContract,
+    UIRouteReference,
+    uiRouteId,
+} from './ScopedUI';
 
 interface UIInstance {
     readonly route: UIRoute<unknown, unknown>;
@@ -24,6 +30,11 @@ interface UIInstance {
     readonly handle: ManagedUIHandle<unknown>;
     readonly renderMount?: UIRenderMount;
     order: number;
+    /**
+     * Number of live owner scopes that currently keep a singleton open.
+     * Explicit close() still tears the instance down immediately.
+     */
+    ownerCount: number;
 }
 
 interface CachedUIView {
@@ -83,6 +94,58 @@ class ManagedUIHandle<TResult> implements UIHandle<TResult> {
 
     public dispose(): void {
         this.close();
+    }
+}
+
+/**
+ * Scope-owned lease over a shared singleton instance. Releasing one owner
+ * does not close the UI while other owners remain. Explicit close() still
+ * closes the shared instance for everyone.
+ */
+class SingletonOwnerHandle<TResult> implements UIHandle<TResult> {
+    private _disposed = false;
+
+    public constructor(
+        private readonly shared: ManagedUIHandle<TResult>,
+        private readonly releaseOwner: () => void,
+    ) {}
+
+    public get routeId(): string {
+        return this.shared.routeId;
+    }
+
+    public get disposed(): boolean {
+        return this._disposed || this.shared.disposed;
+    }
+
+    public get order(): number {
+        return this.shared.order;
+    }
+
+    public get result(): Promise<TResult | undefined> {
+        return this.shared.result;
+    }
+
+    public setOrder(order: number): void {
+        if (!this._disposed) {
+            this.shared.setOrder(order);
+        }
+    }
+
+    public close(result?: TResult): void {
+        if (this._disposed) {
+            return;
+        }
+        this._disposed = true;
+        this.shared.close(result);
+    }
+
+    public dispose(): void {
+        if (this._disposed) {
+            return;
+        }
+        this._disposed = true;
+        this.releaseOwner();
     }
 }
 
@@ -195,10 +258,11 @@ export class UIService implements IUIService {
     }
 
     public async open<TParams, TResult>(
-        routeId: string,
+        routeReference: UIContract<TParams, TResult> | UIRouteReference,
         params: TParams,
         ownerScope: LifetimeScope,
     ): Promise<UIHandle<TResult>> {
+        const routeId = uiRouteId(routeReference);
         this.assertActive();
         this.assertOwnerActive(routeId, ownerScope);
         const route = this.routes.get(routeId) as UIRoute<TParams, TResult> | undefined;
@@ -274,6 +338,11 @@ export class UIService implements IUIService {
         }
     }
 
+    public scoped(ownerScope: LifetimeScope): ScopedUI {
+        this.assertActive();
+        return new ScopedUI(this, ownerScope);
+    }
+
     public stats(): UIServiceStats {
         return {
             routes: this.routes.size,
@@ -281,6 +350,14 @@ export class UIService implements IUIService {
             cachedInstances: this.cachedViews.size,
             pendingSingletons: this.pendingSingletons.size,
         };
+    }
+
+    public hasRoute(route: UIRouteReference): boolean {
+        return this.routes.has(uiRouteId(route));
+    }
+
+    public isOpen(route: UIRouteReference): boolean {
+        return Boolean(this.instances.get(uiRouteId(route))?.length);
     }
 
     public closeTop(result?: unknown): boolean {
@@ -292,14 +369,22 @@ export class UIService implements IUIService {
         return true;
     }
 
-    public closeRoute(routeId: string): void {
+    public close<TParams = void, TResult = void>(
+        route: UIContract<TParams, TResult> | UIRouteReference,
+        result?: TResult,
+    ): boolean {
+        return this.closeRoute(uiRouteId(route), result);
+    }
+
+    public closeRoute(routeId: string, result?: unknown): boolean {
         const routeInstances = this.instances.get(routeId);
         if (!routeInstances) {
-            return;
+            return false;
         }
         for (const instance of Array.from(routeInstances)) {
-            this.closeInstance(instance, undefined);
+            this.closeInstance(instance, result);
         }
+        return true;
     }
 
     public dispose(): void {
@@ -385,6 +470,7 @@ export class UIService implements IUIService {
                 view.onCreate?.();
             }
             view.onOpen?.(params);
+            view.settleLayout?.();
             this.assertRouteActive(route);
             this.assertOwnerActive(route.id, ownerScope);
 
@@ -395,6 +481,7 @@ export class UIService implements IUIService {
                 handle: handle as ManagedUIHandle<unknown>,
                 renderMount,
                 order,
+                ownerCount: 1,
             };
             mutableInstance = instance;
 
@@ -403,8 +490,9 @@ export class UIService implements IUIService {
             committed = true;
             view.onFocus?.();
             this.assertOwnerActive(route.id, ownerScope);
-            ownerScope.own(handle);
-            return handle;
+            return ownerScope.own(
+                this.createOwnerHandle(instance, handle),
+            );
         } catch (error: unknown) {
             if (committed && instance) {
                 this.detachInstance(instance);
@@ -419,20 +507,50 @@ export class UIService implements IUIService {
         }
     }
 
-    private reuseSingleton<TParams>(
+    private reuseSingleton<TParams, TResult>(
         instance: UIInstance,
         params: TParams,
         ownerScope: LifetimeScope,
-    ): ManagedUIHandle<unknown> {
+    ): UIHandle<TResult> {
         instance.view.onRefresh?.(params);
+        instance.view.settleLayout?.();
         this.focus(instance);
-        return ownerScope.own(instance.handle);
+        instance.ownerCount += 1;
+        return ownerScope.own(
+            this.createOwnerHandle(
+                instance,
+                instance.handle as ManagedUIHandle<TResult>,
+            ),
+        );
+    }
+
+    private createOwnerHandle<TResult>(
+        instance: UIInstance,
+        shared: ManagedUIHandle<TResult>,
+    ): UIHandle<TResult> {
+        if (instance.route.mode !== 'singleton') {
+            return shared;
+        }
+        return new SingletonOwnerHandle(shared, () => {
+            this.releaseSingletonOwner(instance);
+        });
+    }
+
+    private releaseSingletonOwner(instance: UIInstance): void {
+        if (instance.handle.disposed) {
+            return;
+        }
+        instance.ownerCount = Math.max(0, instance.ownerCount - 1);
+        if (instance.ownerCount === 0) {
+            this.closeInstance(instance, undefined);
+        }
     }
 
     private closeInstance(instance: UIInstance, result: unknown): void {
         if (instance.handle.disposed) {
             return;
         }
+        instance.ownerCount = 0;
 
         this.invokeHookSafely(
             `UI route "${instance.route.id}" onBlur failed.`,

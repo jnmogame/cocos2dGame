@@ -10,6 +10,10 @@ export interface AssetKey<T extends Asset> {
     readonly type: AssetConstructor<T>;
 }
 
+export interface RoutedAssetKey<T extends Asset> extends AssetKey<T> {
+    readonly routeId: string;
+}
+
 export interface AssetHandle<T extends Asset> extends IDisposable {
     readonly asset: T;
     readonly key: AssetKey<T>;
@@ -67,5 +71,18 @@ export function assetKey<T extends Asset>(
         bundle,
         path,
         type,
+    });
+}
+
+export function routedAssetKey<T extends Asset>(
+    key: AssetKey<T>,
+    routeId: string,
+): Readonly<RoutedAssetKey<T>> {
+    if (!routeId.trim()) {
+        throw new Error('Routed asset key requires a non-empty route id.');
+    }
+    return Object.freeze({
+        ...key,
+        routeId,
     });
 }

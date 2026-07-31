@@ -6,7 +6,7 @@
 
 ```text
 FairyGUI Editor 点击发布
-→ Cocos 执行一次同步
+→ Creator“项目配置”面板点击“保存并同步”
 → 使用 FAIRY.<Package>.<Component>
 ```
 
@@ -67,8 +67,11 @@ npm.cmd run fairy:sync
 或在 Creator 中执行：
 
 ```text
-开发者 → FairyGUI → 同步发布资源并生成目录
+开发者 → FairyGUI → 项目配置
 ```
+
+面板可以填写 FairyGUI 工程根目录、扫描全部 `.bin` Package、选择入口并“保存并同步”。
+配置已稳定时，也可直接执行“同步发布资源并生成目录”。
 
 同步自动完成：
 
@@ -79,13 +82,15 @@ npm.cmd run fairy:sync
 5. 校验 `.bin` Component、生成类 URL 和 Binder 注册是否一致；
 6. 删除已失效的旧生成资源和代码；
 7. 生成统一的 `FairyCatalog.generated.ts`；
-8. 生成 Creator Inspector 使用的 `fairygui.editor.generated.json`。
+8. 生成 `SceneCatalog.generated.ts` 和 `NativeAssetCatalog.generated.ts`；
+9. 生成 Creator Inspector 使用的 `fairygui.editor.generated.json`；
+10. 从 Creator 扩展执行时刷新 AssetDB、等待脚本编译并刷新当前 Scene 预览。
 
 提交前执行：
 
 ```powershell
 npm.cmd run fairy:validate
-npx.cmd tsc --noEmit
+npm.cmd run verify
 ```
 
 `fairy:validate` 会同时对比外部 `code/publish` 和 Cocos 生成物；UI 已重新发布但尚未
@@ -100,9 +105,13 @@ assets/
 │  └─ MainMenu_atlas0.png
 └─ app/scripts/generated/fairy/
    ├─ FairyCatalog.generated.ts
+   ├─ SceneCatalog.generated.ts
    └─ code/MainMenu/
       ├─ MainMenuBinder.ts
       └─ UI_MainMenu.ts
+
+assets/app/scripts/generated/
+└─ NativeAssetCatalog.generated.ts
 ```
 
 业务代码只导入：
@@ -110,32 +119,81 @@ assets/
 ```ts
 import { FAIRY } from
     '../../generated/fairy/FairyCatalog.generated';
+import { SCENE } from
+    '../../generated/fairy/SceneCatalog.generated';
 ```
 
-不需要手写 Package 路径、Component 名、URL、生成类或 Binder。
+不需要手写 Package 路径、Component 名、URL、生成类、Binder、UI Route ID 或 Scene
+Route ID。
+
+### 脚手架与命名匹配
+
+新增动态 FairyGUI UI 时，优先使用 Package/Component 精确匹配：
+
+```powershell
+npm.cmd run fairy:sync
+npm.cmd run feature:new -- Common/Dialog
+```
+
+如果 Component 名在全项目唯一，也可以只写组件名：
+
+```powershell
+npm.cmd run feature:new -- Dialog
+```
+
+脚手架会读取 `FairyCatalog.generated.ts`，生成 `DialogUI.ts` 与
+`DialogFeature.ts`。当多个 Package 存在同名 Component 时，单名匹配会失败，
+必须使用 `Package/Component`，禁止手工猜 Package、URL、Binder 或生成类路径。
+当 Package 和 Component 名不同，例如 `Common/Dialog`，脚手架目录会使用
+`common-dialog`，避免不同 Package 的同名 Component 互相覆盖；`MainMenu/MainMenu`
+仍生成 `main-menu`。
 
 ## 5. 动态 UI
 
-动态窗口通过 `UIService + createFairyRoute`：
+动态窗口通过强类型 `UIContract + ScopedUI`。以下示例假设 FairyGUI 工程已经包含
+`Inventory/Inventory`：
 
 ```ts
-context.ui.register(createFairyRoute(context.fairy, {
-    id: 'ui/main-menu',
-    screen: FAIRY.MainMenu.MainMenu,
+export interface InventoryParams {
+    readonly category: string;
+}
+
+export interface SelectedItem {
+    readonly id: string;
+}
+
+export const INVENTORY_UI =
+    defineFairyUIContract<InventoryParams, SelectedItem>({
+    screen: FAIRY.Inventory.Inventory,
     layer: UILayer.Window,
     mode: 'singleton',
     cache: 'none',
-    layout: 'full-screen',
+    modal: true,
     hooks: {
         onCreate: (view, scope) => {
-            // view 自动推导为 UI_MainMenu
-            const onStart = () => startGame.execute();
-            view.m_startBtn.onClick(onStart);
-            scope.defer(() => view.m_startBtn.offClick(onStart));
+            // view 自动推导为 UI_Inventory
+            const onClose = () => inventoryUI.close();
+            scope.onClick(view.m_closeBtn, onClose);
         },
     },
-}), featureScope);
+});
+
+context.ui.register(
+    createFairyRoute(context.fairy, INVENTORY_UI),
+    featureScope,
+);
+
+const inventoryUI = context.ui
+    .scoped(sceneScope)
+    .bind(INVENTORY_UI);
+const handle = await inventoryUI.open({ category: 'all' });
+const selected = await handle.result;
 ```
+
+默认 Route ID 已由同步工具写入
+`FAIRY.Inventory.Inventory.routeId`（本例为 `ui/inventory`），不需要也不应该在
+Feature 中再定义同名字符串。Creator Scene 导航直接使用生成的
+`context.sceneFlow.go(SCENE.<SceneName>)`。
 
 框架自动按以下顺序执行：
 
@@ -143,18 +201,22 @@ context.ui.register(createFairyRoute(context.fairy, {
 AssetService 加载 Bundle
 → FairyPackageService 加载 Package 和依赖
 → Binder 闭包只注册一次
-→ 创建生成组件 UI_MainMenu
+→ 创建生成组件 UI_Inventory
 → UIService 挂载并管理 Scope
 ```
 
 业务代码禁止调用：
 
 ```ts
-MainMenuBinder.bindAll();
-UI_MainMenu.createInstance();
+InventoryBinder.bindAll();
+UI_Inventory.createInstance();
 UIPackage.createObject();
 UIPackage.loadPackage();
 ```
+
+同一个 Component 只能由一种方式持有。当前模板的 `MainMenu/MainMenu` 已保存到
+`MainMenu.scene` 的 `FairySceneNode`，禁止再次注册为动态 Route，否则会显示两份并产生
+重复输入。
 
 ## 6. Scene 中的 UI
 
@@ -172,12 +234,11 @@ UIPackage.loadPackage();
 
 ```ts
 this.readyHandle = this.fairyNode.onReady(
-    FAIRY.MainMenu.MainMenu,
+    MAIN_MENU_SCREEN,
     (view, scope) => {
         // view 自动推导为 UI_MainMenu
         const onStart = () => this.startGame();
-        view.m_startBtn.onClick(onStart);
-        scope.defer(() => view.m_startBtn.offClick(onStart));
+        new FairyViewScope(scope).onClick(view.m_startBtn, onStart);
     },
 );
 ```

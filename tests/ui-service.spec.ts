@@ -8,6 +8,8 @@ import {
     UIView,
 } from '../assets/app/scripts/core/ui/UIContracts';
 import { UIService } from '../assets/app/scripts/core/ui/UIService';
+import { defineUIContract } from
+    '../assets/app/scripts/core/ui/ScopedUI';
 
 function assert(condition: boolean, message: string): void {
     if (!condition) {
@@ -150,15 +152,23 @@ async function testSingletonConcurrency(): Promise<void> {
     const [firstHandle, secondHandle] = await Promise.all([first, second]);
     assert(createCount === 1, 'concurrent singleton opens share one creation');
     assert(
-        firstHandle === secondHandle,
-        'concurrent singleton opens resolve to one live instance',
+        firstHandle.routeId === secondHandle.routeId,
+        'concurrent singleton opens resolve to one live route',
+    );
+    assert(
+        service.isOpen('window/singleton'),
+        'singleton remains open while owners are alive',
     );
     secondOwner.dispose();
     assert(
-        firstHandle.disposed,
-        'every singleton caller owns a scoped close reference',
+        !firstHandle.disposed && service.isOpen('window/singleton'),
+        'releasing one singleton owner keeps the shared instance alive',
     );
     firstOwner.dispose();
+    assert(
+        firstHandle.disposed && !service.isOpen('window/singleton'),
+        'releasing the last singleton owner closes the shared instance',
+    );
     service.dispose();
     appScope.dispose();
 }
@@ -245,11 +255,54 @@ async function testUnregisterCancelsPendingOpen(): Promise<void> {
     appScope.dispose();
 }
 
+async function testScopedTypedUIFacade(): Promise<void> {
+    interface InventoryParams {
+        readonly category: string;
+    }
+    type InventoryResult = string;
+
+    const appScope = new LifetimeScope('ui-scoped-facade');
+    const ownerScope = appScope.createChild('inventory-scene');
+    const service = new UIService(new TestBridge(), appScope);
+    let openedCategory = '';
+    const route = {
+        id: 'ui/inventory',
+        layer: UILayer.Window,
+        mode: 'singleton' as const,
+        cache: 'none' as const,
+        create: (): UIView<InventoryParams> => ({
+            node: new Node('inventory'),
+            onOpen: (params) => {
+                openedCategory = params.category;
+            },
+        }),
+    };
+    service.register<InventoryParams, InventoryResult>(route, appScope);
+    const contract = defineUIContract<InventoryParams, InventoryResult>(route);
+    const inventoryUI = service.scoped(ownerScope).bind(contract);
+
+    assert(!inventoryUI.isOpen(), 'scoped UI reports its initial closed state');
+    const handle = await inventoryUI.open({ category: 'equipment' });
+    assert(openedCategory === 'equipment', 'scoped UI forwards typed params');
+    assert(inventoryUI.isOpen(), 'scoped UI reports its live route');
+    assert(inventoryUI.close('sword'), 'scoped UI closes without retaining a handle');
+    assert(
+        await handle.result === 'sword',
+        'scoped UI close forwards the typed result',
+    );
+    assert(!inventoryUI.isOpen(), 'scoped UI reports the closed state');
+
+    ownerScope.dispose();
+    service.dispose();
+    appScope.dispose();
+}
+
 async function run(): Promise<void> {
     await testOpenRollback();
     await testSingletonConcurrency();
     await testInstanceCache();
     await testUnregisterCancelsPendingOpen();
+    await testScopedTypedUIFacade();
     console.log('UI service transaction tests passed.');
 }
 

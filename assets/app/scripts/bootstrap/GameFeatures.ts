@@ -1,8 +1,11 @@
-import type { FeatureInstaller } from '../core/feature/FeatureInstaller';
-import type { AppContext } from './AppContext';
+import { GENERATED_GAME_FEATURES } from
+    '../generated/FeatureCatalog.generated';
+import { SCENE } from '../generated/fairy/SceneCatalog.generated';
 
 /**
- * The only application-level feature list. Add one installer per business
- * feature; GameBootstrap remains unchanged as the game grows.
+ * Generated business installers are composed here. Add Features through
+ * `npm run feature:new`; GameBootstrap remains unchanged as the game grows.
  */
-export const GAME_FEATURES: readonly FeatureInstaller<AppContext>[] = [];
+export const GAME_FEATURES = GENERATED_GAME_FEATURES;
+
+export const GAME_ENTRY_SCENE = SCENE.MainMenu;

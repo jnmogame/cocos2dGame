@@ -8,12 +8,30 @@ import { DisposableAction, IDisposable } from '../lifecycle/Disposable';
 import { LifetimeScope } from '../lifecycle/LifetimeScope';
 import { TypedEventBus } from '../events/TypedEventBus';
 
-export interface SceneRoute {
+export interface SceneDefinition {
     readonly id: string;
     readonly sceneName?: string;
     readonly bundle?: string;
+}
+
+export interface SceneRoute extends SceneDefinition {
     readonly preload?: readonly AssetKey<Asset>[];
     readonly install: (scope: LifetimeScope) => void | Promise<void>;
+}
+
+export interface SceneRouteConfiguration {
+    readonly preload?: readonly AssetKey<Asset>[];
+    readonly install?: (scope: LifetimeScope) => void | Promise<void>;
+}
+
+export type SceneReference = string | Readonly<{ id: string }>;
+
+export function sceneRouteId(reference: SceneReference): string {
+    const id = typeof reference === 'string' ? reference : reference.id;
+    if (!id.trim()) {
+        throw new Error('Scene route id cannot be empty.');
+    }
+    return id;
 }
 
 export interface SceneFlowEvents {
@@ -104,7 +122,58 @@ export class SceneFlowService implements IDisposable {
         return ownerScope?.own(registration) ?? registration;
     }
 
-    public go(routeId: string): Promise<void> {
+    /**
+     * Registers generated Creator Scene definitions with no-op enter hooks.
+     * Features only configure the scenes that actually need business setup.
+     */
+    public registerCatalog(
+        definitions: readonly SceneDefinition[],
+        ownerScope: LifetimeScope,
+    ): void {
+        for (const definition of definitions) {
+            this.register({
+                ...definition,
+                install: () => undefined,
+            }, ownerScope);
+        }
+    }
+
+    public configure(
+        reference: SceneReference,
+        configuration: SceneRouteConfiguration,
+        ownerScope?: LifetimeScope,
+    ): IDisposable {
+        this.assertActive();
+        const id = sceneRouteId(reference);
+        const previous = this.routes.get(id);
+        if (!previous) {
+            throw new Error(
+                `Scene route "${id}" is not registered. Generated scenes are `
+                + 'registered before Feature installation.',
+            );
+        }
+        const install = configuration.install
+            ? async (scope: LifetimeScope): Promise<void> => {
+                await previous.install(scope);
+                await configuration.install?.(scope);
+            }
+            : previous.install;
+        const configured: SceneRoute = {
+            ...previous,
+            preload: configuration.preload ?? previous.preload,
+            install,
+        };
+        this.routes.set(id, configured);
+        const registration = new DisposableAction(() => {
+            if (this.routes.get(id) === configured) {
+                this.routes.set(id, previous);
+            }
+        });
+        return ownerScope?.own(registration) ?? registration;
+    }
+
+    public go(reference: SceneReference): Promise<void> {
+        const routeId = sceneRouteId(reference);
         this.assertActive();
         this.queuedNavigations += 1;
         const operation = this.navigationQueue.then(

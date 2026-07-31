@@ -1,8 +1,34 @@
 {
   "schemaVersion": 1,
-  "revision": "e6e71a56af242601",
+  "revision": "dc25d2ee8ca83167",
   "bundle": "fairy-ui",
   "packages": [
+    {
+      "id": "132qvuca",
+      "name": "Common",
+      "path": "Common",
+      "dependencies": [],
+      "components": [
+        "Dialog"
+      ],
+      "assets": [
+        "Common.bin",
+        "Common_atlas0.png"
+      ]
+    },
+    {
+      "id": "1sq7tco7",
+      "name": "Game",
+      "path": "Game",
+      "dependencies": [],
+      "components": [
+        "Game"
+      ],
+      "assets": [
+        "Game.bin",
+        "Game_atlas0.png"
+      ]
+    },
     {
       "id": "0f94ks39",
       "name": "MainMenu",

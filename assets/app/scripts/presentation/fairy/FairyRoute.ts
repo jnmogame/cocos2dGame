@@ -6,6 +6,7 @@ import {
     UILayer,
     UIRoute,
 } from '../../core/ui/UIContracts';
+import { UIContract } from '../../core/ui/ScopedUI';
 import {
     FairyViewHooks,
     FairyViewLayout,
@@ -17,7 +18,11 @@ export interface FairyRouteDefinition<
     TParams,
     TComponent extends GComponent,
 > {
-    readonly id: string;
+    /**
+     * Optional exceptional override. Normal routes use screen.routeId, which
+     * is generated from the FairyGUI Package and Component names.
+     */
+    readonly id?: string;
     readonly layer: UILayer;
     readonly order?: number;
     readonly mode: UIInstanceMode;
@@ -31,10 +36,52 @@ export interface FairyRouteDefinition<
     ) => FairyViewHooks<TParams, TComponent>;
 }
 
+export interface FairyUIContract<
+    TParams,
+    TResult,
+    TComponent extends GComponent,
+> extends FairyRouteDefinition<TParams, TComponent>,
+    UIContract<TParams, TResult> {
+    readonly id: string;
+}
+
+/**
+ * Feature-owned, strongly typed FairyGUI identity and route configuration.
+ * The generated screen remains the source of truth for the stable route ID.
+ */
+export function defineFairyUIContract<
+    TParams = void,
+    TResult = void,
+    TComponent extends GComponent = GComponent,
+>(
+    definition: FairyRouteDefinition<TParams, TComponent>,
+): Readonly<FairyUIContract<TParams, TResult, TComponent>> {
+    return Object.freeze({
+        ...definition,
+        id: definition.id ?? definition.screen.routeId,
+    });
+}
+
 /**
  * Converts a FairyGUI package component into a normal UIService route.
  * Callers continue to navigate through IUIService and never touch GRoot.
  */
+export function createFairyRoute<
+    TParams,
+    TResult,
+    TComponent extends GComponent,
+>(
+    fairy: IFairyGUIService,
+    definition: FairyUIContract<TParams, TResult, TComponent>,
+): UIRoute<TParams, TResult>;
+export function createFairyRoute<
+    TParams,
+    TResult = void,
+    TComponent extends GComponent = GComponent,
+>(
+    fairy: IFairyGUIService,
+    definition: FairyRouteDefinition<TParams, TComponent>,
+): UIRoute<TParams, TResult>;
 export function createFairyRoute<
     TParams,
     TResult = void,
@@ -44,7 +91,7 @@ export function createFairyRoute<
     definition: FairyRouteDefinition<TParams, TComponent>,
 ): UIRoute<TParams, TResult> {
     return {
-        id: definition.id,
+        id: definition.id ?? definition.screen.routeId,
         layer: definition.layer,
         order: definition.order,
         mode: definition.mode,

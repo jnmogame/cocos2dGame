@@ -1,6 +1,7 @@
-import { Node, UITransform, Vec3 } from 'cc';
+import { director, Director, Node, UITransform, Vec3 } from 'cc';
 import {
     GComponent,
+    GObject,
     GRoot,
     RelationType,
     UIConfig,
@@ -72,13 +73,57 @@ export interface FairyViewHooks<
 > {
     readonly onCreate?: (
         component: TComponent,
-        scope: LifetimeScope,
+        scope: FairyViewScope,
     ) => void;
     readonly onOpen?: (component: TComponent, params: TParams) => void;
     readonly onRefresh?: (component: TComponent, params: TParams) => void;
     readonly onFocus?: (component: TComponent) => void;
     readonly onBlur?: (component: TComponent) => void;
     readonly onClose?: (component: TComponent) => void;
+}
+
+export class FairyViewScope extends LifetimeScope {
+    public constructor(private readonly parentScope: LifetimeScope) {
+        super(parentScope.name);
+    }
+
+    public override get disposed(): boolean {
+        return this.parentScope.disposed;
+    }
+
+    public override own<T extends IDisposable>(value: T): T {
+        return this.parentScope.own(value);
+    }
+
+    public override defer(action: () => void): IDisposable {
+        return this.parentScope.defer(action);
+    }
+
+    public override createChild(name: string): LifetimeScope {
+        return this.parentScope.createChild(name);
+    }
+
+    /**
+     * FairyViewScope is a convenience facade over an owner LifetimeScope.
+     * Disposing it must not tear down the UI/FairyScene view.
+     */
+    public override dispose(): void {
+        throw new Error(
+            'FairyViewScope cannot be disposed directly. Dispose the owning '
+            + 'UI route or FairyScene LifetimeScope instead.',
+        );
+    }
+
+    public onClick(
+        target: GObject,
+        listener: Function,
+        owner?: unknown,
+    ): IDisposable {
+        target.onClick(listener, owner);
+        return this.defer(() => {
+            target.offClick(listener, owner);
+        });
+    }
 }
 
 export interface FairyViewOptions<
@@ -128,8 +173,17 @@ export class FairyGUIService implements IFairyGUIService {
     private readonly mountedViews = new Map<GComponent, MountedFairyView>();
     private readonly mountedNativeViews = new Map<GComponent, MountedNativeView>();
     private readonly screenSubscription: IDisposable;
+    private readonly worldPosition = new Vec3();
+    private readonly localPosition = new Vec3();
+    private readonly worldScale = new Vec3();
+    private readonly rootScale = new Vec3();
+    private readonly pendingDeferredSettles = new Map<GComponent, number>();
     private root?: GRoot;
     private activeViews = 0;
+    private pendingLayoutSnapshot?: ScreenSnapshot;
+    private layoutFlushScheduled = false;
+    private deferredSettleScheduled = false;
+    private settleGeneration = 0;
     private _disposed = false;
 
     public constructor(
@@ -141,7 +195,7 @@ export class FairyGUIService implements IFairyGUIService {
     ) {
         this.packages = new FairyPackageService(assets, logger);
         this.screenSubscription = screen.onChanged(
-            (snapshot) => this.refreshLayouts(snapshot),
+            (snapshot) => this.scheduleLayoutRefresh(snapshot),
             undefined,
             false,
         );
@@ -251,6 +305,8 @@ export class FairyGUIService implements IFairyGUIService {
         this._disposed = true;
 
         this.screenSubscription.dispose();
+        this.cancelScheduledLayoutRefresh();
+        this.cancelDeferredSettles();
         for (const wrapper of Array.from(this.mountedNativeViews.keys())) {
             this.unmountNative(wrapper);
         }
@@ -283,12 +339,6 @@ export class FairyGUIService implements IFairyGUIService {
         container.setSize(bucket.width, bucket.height);
         container.addRelation(bucket, RelationType.Size);
         container.opaque = modal;
-        if (layout === 'full-screen') {
-            content.addRelation(container, RelationType.Size);
-        } else if (layout === 'center') {
-            content.addRelation(container, RelationType.Center_Center);
-            content.addRelation(container, RelationType.Middle_Middle);
-        }
 
         const mounted: MountedFairyView = {
             layer,
@@ -296,6 +346,7 @@ export class FairyGUIService implements IFairyGUIService {
             container,
             content,
             layout,
+            // Capture design transform before any layout pass mutates it.
             designedX: content.x,
             designedY: content.y,
             designedScaleX: content.scaleX,
@@ -304,8 +355,6 @@ export class FairyGUIService implements IFairyGUIService {
             order: normalizedOrder,
         };
         this.mountedViews.set(container, mounted);
-        this.applyViewLayout(mounted, this.screen.current);
-
         this.activeViews += 1;
     }
 
@@ -317,9 +366,122 @@ export class FairyGUIService implements IFairyGUIService {
             this.activeViews = Math.max(0, this.activeViews - 1);
         }
         if (mounted) {
+            this.pendingDeferredSettles.delete(container);
+            this.clearContentLayoutRelations(mounted);
             container.removeRelation(mounted.bucket, RelationType.Size);
             this.removeBucketIfEmpty(mounted.layer, mounted.order);
         }
+    }
+
+    /**
+     * Layout pass after content bind. Runs once now (after flushing measured
+     * sizes) and again next frame so FairyGUI callLater layout has finished.
+     */
+    public settleViewLayout(container: GComponent): void {
+        this.settleViewLayoutNow(container);
+        this.scheduleDeferredSettle(container);
+    }
+
+    private settleViewLayoutNow(container: GComponent): void {
+        const mounted = this.mountedViews.get(container);
+        if (!mounted) {
+            return;
+        }
+        this.syncHostToRoot(mounted);
+        this.flushFairyMeasuredSizes(mounted.content);
+        this.clearContentLayoutRelations(mounted);
+        this.installContentLayout(
+            mounted.container,
+            mounted.content,
+            mounted.layout,
+        );
+        this.applyRuntimeLayout(mounted, this.screen.current);
+    }
+
+    private scheduleDeferredSettle(container: GComponent): void {
+        if (this._disposed || !this.mountedViews.has(container)) {
+            return;
+        }
+        this.pendingDeferredSettles.set(container, ++this.settleGeneration);
+        if (this.deferredSettleScheduled) {
+            return;
+        }
+        this.deferredSettleScheduled = true;
+        director.once(
+            Director.EVENT_AFTER_UPDATE,
+            this.flushDeferredSettles,
+            this,
+        );
+    }
+
+    private cancelDeferredSettles(): void {
+        if (this.deferredSettleScheduled) {
+            director.off(
+                Director.EVENT_AFTER_UPDATE,
+                this.flushDeferredSettles,
+                this,
+            );
+            this.deferredSettleScheduled = false;
+        }
+        this.pendingDeferredSettles.clear();
+    }
+
+    private readonly flushDeferredSettles = (): void => {
+        this.deferredSettleScheduled = false;
+        if (this._disposed) {
+            this.pendingDeferredSettles.clear();
+            return;
+        }
+        const pending = Array.from(this.pendingDeferredSettles.keys());
+        this.pendingDeferredSettles.clear();
+        for (const container of pending) {
+            if (!this.mountedViews.has(container)) {
+                continue;
+            }
+            // FairyGUI callLater layouts have run; apply the shared settle pass
+            // again with final measured sizes.
+            this.settleViewLayoutNow(container);
+        }
+    };
+
+    /**
+     * FairyGUI may leave host/layer sizes at 0 until relations flush. Center
+     * and full-screen layouts need a real host size before GObject.center().
+     */
+    private syncHostToRoot(mounted: MountedFairyView): void {
+        const root = this.root;
+        if (!root) {
+            return;
+        }
+        const width = root.width;
+        const height = root.height;
+        if (width <= 0 || height <= 0) {
+            return;
+        }
+        if (mounted.bucket.width !== width || mounted.bucket.height !== height) {
+            mounted.bucket.setSize(width, height);
+        }
+        if (
+            mounted.container.width !== width
+            || mounted.container.height !== height
+        ) {
+            mounted.container.setSize(width, height);
+        }
+    }
+
+    /**
+     * Force FairyGUI to apply deferred text/group/list measurements now so the
+     * following layout install does not read stale _width/_height.
+     */
+    private flushFairyMeasuredSizes(root: GObject): void {
+        if (root instanceof GComponent) {
+            const count = root.numChildren;
+            for (let index = 0; index < count; index += 1) {
+                this.flushFairyMeasuredSizes(root.getChildAt(index));
+            }
+            root.ensureBoundsCorrect();
+        }
+        root.ensureSizeCorrect();
     }
 
     public bringToFront(container: GComponent): void {
@@ -358,7 +520,7 @@ export class FairyGUIService implements IFairyGUIService {
             throw new Error(`FairyGUI view "${container.name}" is not mounted.`);
         }
         mounted.sceneNode = sceneNode;
-        this.applyViewLayout(mounted, this.screen.current);
+        this.applyRuntimeLayout(mounted, this.screen.current);
     }
 
     public mountNative(
@@ -473,6 +635,42 @@ export class FairyGUIService implements IFairyGUIService {
         }
     }
 
+    private scheduleLayoutRefresh(snapshot: ScreenSnapshot): void {
+        this.pendingLayoutSnapshot = snapshot;
+        if (this.layoutFlushScheduled || this._disposed) {
+            return;
+        }
+        this.layoutFlushScheduled = true;
+        director.once(
+            Director.EVENT_AFTER_UPDATE,
+            this.flushScheduledLayoutRefresh,
+            this,
+        );
+    }
+
+    private cancelScheduledLayoutRefresh(): void {
+        if (!this.layoutFlushScheduled) {
+            this.pendingLayoutSnapshot = undefined;
+            return;
+        }
+        director.off(
+            Director.EVENT_AFTER_UPDATE,
+            this.flushScheduledLayoutRefresh,
+            this,
+        );
+        this.layoutFlushScheduled = false;
+        this.pendingLayoutSnapshot = undefined;
+    }
+
+    private readonly flushScheduledLayoutRefresh = (): void => {
+        this.layoutFlushScheduled = false;
+        const snapshot = this.pendingLayoutSnapshot;
+        this.pendingLayoutSnapshot = undefined;
+        if (!this._disposed && snapshot) {
+            this.refreshLayouts(snapshot);
+        }
+    };
+
     private refreshLayouts(snapshot: ScreenSnapshot): void {
         const root = this.root;
         if (!root) {
@@ -480,18 +678,10 @@ export class FairyGUIService implements IFairyGUIService {
         }
 
         root.onWinResize();
-        for (const layer of this.layers.values()) {
-            layer.layer.setSize(root.width, root.height);
-            for (const bucket of layer.buckets.values()) {
-                bucket.setSize(layer.layer.width, layer.layer.height);
-            }
-        }
+        // Layer/bucket Size relations already track GRoot. Only re-apply layouts
+        // that depend on runtime screen data FairyGUI Relations cannot express.
         for (const mounted of this.mountedViews.values()) {
-            mounted.container.setSize(
-                mounted.bucket.width,
-                mounted.bucket.height,
-            );
-            this.applyViewLayout(mounted, snapshot);
+            this.applyRuntimeLayout(mounted, snapshot);
         }
         for (const mounted of this.mountedNativeViews.values()) {
             mounted.wrapper.setSize(
@@ -502,15 +692,59 @@ export class FairyGUIService implements IFairyGUIService {
         }
     }
 
-    private applyViewLayout(
+    /**
+     * Applies the view's layout mode through FairyGUI. Called only from the
+     * shared settle pass after content is ready.
+     */
+    private installContentLayout(
+        container: GComponent,
+        content: GComponent,
+        layout: FairyViewLayout,
+    ): void {
+        switch (layout) {
+            case 'full-screen':
+                content.setPosition(0, 0);
+                content.setSize(container.width, container.height);
+                content.addRelation(container, RelationType.Size);
+                break;
+            case 'center':
+                // GObject.center() reads raw _width/_height; flush first.
+                void content.width;
+                void content.height;
+                void container.width;
+                void container.height;
+                content.center(true);
+                break;
+            case 'safe-area':
+            case 'designed':
+                break;
+        }
+    }
+
+    private clearContentLayoutRelations(mounted: MountedFairyView): void {
+        const { container, content, layout } = mounted;
+        if (layout === 'full-screen') {
+            content.removeRelation(container, RelationType.Size);
+            return;
+        }
+        if (layout === 'center') {
+            content.removeRelation(container, RelationType.Center_Center);
+            content.removeRelation(container, RelationType.Middle_Middle);
+        }
+    }
+
+    /**
+     * Runtime adjustments FairyGUI Relations cannot express alone:
+     * safe-area insets and designed Scene-node following.
+     */
+    private applyRuntimeLayout(
         mounted: MountedFairyView,
         snapshot: ScreenSnapshot,
     ): void {
         const { container, content, layout } = mounted;
         switch (layout) {
             case 'full-screen':
-                content.setPosition(0, 0);
-                content.setSize(container.width, container.height);
+            case 'center':
                 break;
             case 'safe-area': {
                 const safe = snapshot.safeAreaTopLeft;
@@ -518,12 +752,6 @@ export class FairyGUIService implements IFairyGUIService {
                 content.setSize(safe.width, safe.height);
                 break;
             }
-            case 'center':
-                content.setPosition(
-                    (container.width - content.width) / 2,
-                    (container.height - content.height) / 2,
-                );
-                break;
             case 'designed':
                 this.applySceneNodeTransform(mounted);
                 break;
@@ -540,18 +768,29 @@ export class FairyGUIService implements IFairyGUIService {
             return;
         }
 
-        const worldPosition = sceneNode.getWorldPosition(new Vec3());
-        const localPosition = rootTransform.convertToNodeSpaceAR(worldPosition);
+        sceneNode.getWorldPosition(this.worldPosition);
+        rootTransform.convertToNodeSpaceAR(
+            this.worldPosition,
+            this.localPosition,
+        );
         mounted.content.setPosition(
-            mounted.container.width / 2 + localPosition.x + mounted.designedX,
-            mounted.container.height / 2 - localPosition.y + mounted.designedY,
+            mounted.container.width / 2
+                + this.localPosition.x
+                + mounted.designedX,
+            mounted.container.height / 2
+                - this.localPosition.y
+                + mounted.designedY,
         );
 
-        const worldScale = sceneNode.getWorldScale(new Vec3());
-        const rootScale = this.uiRoot.getWorldScale(new Vec3());
+        sceneNode.getWorldScale(this.worldScale);
+        this.uiRoot.getWorldScale(this.rootScale);
         mounted.content.setScale(
-            mounted.designedScaleX * worldScale.x / (rootScale.x || 1),
-            mounted.designedScaleY * worldScale.y / (rootScale.y || 1),
+            mounted.designedScaleX
+                * this.worldScale.x
+                / (this.rootScale.x || 1),
+            mounted.designedScaleY
+                * this.worldScale.y
+                / (this.rootScale.y || 1),
         );
         mounted.content.rotation = (
             mounted.designedRotation - sceneNode.eulerAngles.z
@@ -718,6 +957,7 @@ export class FairyUIView<
      */
     public readonly handlesModalInput = true;
     private readonly container = new GComponent();
+    private readonly viewScope: FairyViewScope;
     private mounted = false;
     private _disposed = false;
 
@@ -728,7 +968,13 @@ export class FairyUIView<
         private readonly layout: FairyViewLayout,
         private readonly hooks?: FairyViewHooks<TParams, TComponent>,
     ) {
-        this.container.name = `FairyView:${component.name || component.resourceURL}`;
+        this.viewScope = new FairyViewScope(scope);
+        const sourceName = component.name
+            || component.packageItem?.name
+            || component.resourceURL
+            || 'Component';
+        // FairyGUI resource URLs contain '/', which Cocos does not allow in Node names.
+        this.container.name = `FairyView:${sourceName.replace(/[\\/]/gu, '_')}`;
         this.container.opaque = false;
         this.container.addChild(component);
         this.node = this.container.node;
@@ -757,6 +1003,12 @@ export class FairyUIView<
         this.mounted = false;
     }
 
+    public settleLayout(): void {
+        if (this.mounted && !this._disposed) {
+            this.service.settleViewLayout(this.container);
+        }
+    }
+
     public get disposed(): boolean {
         return this._disposed;
     }
@@ -780,7 +1032,7 @@ export class FairyUIView<
     }
 
     public onCreate(): void {
-        this.hooks?.onCreate?.(this.component, this.scope);
+        this.hooks?.onCreate?.(this.component, this.viewScope);
     }
 
     public onOpen(params: TParams): void {

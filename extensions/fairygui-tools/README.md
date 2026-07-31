@@ -14,6 +14,7 @@ Creator 3.8.8 项目扩展，复用项目根目录的
 ├─ 同步发布资源并生成目录
 ├─ 校验 FairyGUI 生成物
 ├─ 显示当前配置
+├─ 项目配置
 ├─ 创建 FairyGUI Scene 节点
 ├─ 刷新 Scene 预览
 └─ 清除 Scene 预览
@@ -21,4 +22,8 @@ Creator 3.8.8 项目扩展，复用项目根目录的
 
 同步日志输出到 Creator 控制台。`fairygui.config.json` 的 `source` 指向同时包含
 `code` 和 `publish` 的 FairyGUI 工程根目录。同步会复制资源、规范化生成类和
-Binder，并生成统一的 `FairyCatalog.generated.ts`；不要修改扩展代码或 generated 文件。
+Binder，并生成 Fairy、Scene 和原生资源 Catalog。同步成功后扩展会刷新 AssetDB，等待
+脚本编译并自动刷新当前 Scene 预览；不要修改扩展代码或 generated 文件。
+
+“项目配置”面板支持选择/填写 FairyGUI 工程根目录、扫描 `.bin` Package、设置入口并
+“保存并同步”。第一次更新扩展后需要在扩展管理器刷新扩展，必要时重启 Creator。

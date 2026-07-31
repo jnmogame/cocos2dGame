@@ -174,16 +174,24 @@ export class FairySceneEditorPreviewService {
             }
             component = object;
             component.node.name = '__FairyScenePreview__';
-            component.node._objFlags |= (
-                CCObjectFlags.DontSave
-                | CCObjectFlags.EditorOnly
-                | CCObjectFlags.HideInHierarchy
-            );
-            component.node.setParent(parent);
+            this.markPreviewNode(component.node);
+
+            /*
+             * Do not rely on the FairyGUI root being a direct child of the
+             * authored node. GObject owns its local transform and Creator's
+             * edit-mode gizmo does not reliably invalidate that mixed
+             * hierarchy. A hidden sibling host mirrors the authored node and
+             * leaves FairyGUI's own local transform untouched.
+             */
+            const host = new Node('__FairyScenePreviewHost__');
+            this.markPreviewNode(host);
+            component.node.setParent(host);
             component.node.setPosition(0, 0, 0);
-            this.setLayerRecursively(component.node, parent.layer);
+            this.setLayerRecursively(host, parent.layer);
             return new EditorPreviewHandle(
                 component,
+                host,
+                parent,
                 () => this.release(retained),
             );
         } catch (error: unknown) {
@@ -377,15 +385,62 @@ export class FairySceneEditorPreviewService {
             this.setLayerRecursively(child, layer);
         }
     }
+
+    private markPreviewNode(node: Node): void {
+        node._objFlags |= (
+            CCObjectFlags.DontSave
+            | CCObjectFlags.EditorOnly
+            | CCObjectFlags.HideInHierarchy
+        );
+    }
 }
 
 class EditorPreviewHandle implements IDisposable {
     private _disposed = false;
+    private readonly syncTransform = (): void => {
+        if (!this._disposed) {
+            this.host.setRTS(
+                this.source.rotation,
+                this.source.position,
+                this.source.scale,
+            );
+        }
+    };
+    private readonly syncParent = (): void => {
+        if (!this._disposed) {
+            this.attachHost();
+        }
+    };
+    private readonly syncLayer = (): void => {
+        if (!this._disposed) {
+            this.setLayerRecursively(this.host, this.source.layer);
+        }
+    };
 
     public constructor(
         private readonly component: GComponent,
+        private readonly host: Node,
+        private readonly source: Node,
         private readonly release: () => void,
-    ) {}
+    ) {
+        source.on(
+            Node.EventType.TRANSFORM_CHANGED,
+            this.syncTransform,
+            this,
+        );
+        source.on(
+            Node.EventType.PARENT_CHANGED,
+            this.syncParent,
+            this,
+        );
+        source.on(
+            Node.EventType.LAYER_CHANGED,
+            this.syncLayer,
+            this,
+        );
+        this.attachHost();
+        this.syncLayer();
+    }
 
     public get disposed(): boolean {
         return this._disposed;
@@ -396,7 +451,44 @@ class EditorPreviewHandle implements IDisposable {
             return;
         }
         this._disposed = true;
+        this.source.off(
+            Node.EventType.TRANSFORM_CHANGED,
+            this.syncTransform,
+            this,
+        );
+        this.source.off(
+            Node.EventType.PARENT_CHANGED,
+            this.syncParent,
+            this,
+        );
+        this.source.off(
+            Node.EventType.LAYER_CHANGED,
+            this.syncLayer,
+            this,
+        );
         this.component.dispose();
+        if (this.host.isValid) {
+            this.host.destroy();
+        }
         this.release();
+    }
+
+    private attachHost(): void {
+        const parent = this.source.parent;
+        if (!parent) {
+            this.host.removeFromParent();
+            return;
+        }
+        if (this.host.parent !== parent) {
+            this.host.setParent(parent);
+        }
+        this.syncTransform();
+    }
+
+    private setLayerRecursively(node: Node, layer: number): void {
+        node.layer = layer;
+        for (const child of node.children) {
+            this.setLayerRecursively(child, layer);
+        }
     }
 }
