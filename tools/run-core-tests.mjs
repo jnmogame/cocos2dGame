@@ -38,6 +38,9 @@ try {
     run(process.execPath, [
         join(outputRoot, 'tests', 'fairy-package.spec.js'),
     ], runtimeEnvironment);
+    run(process.execPath, [
+        join(outputRoot, 'tests', 'bag-pack-service.spec.js'),
+    ], runtimeEnvironment);
 } finally {
     rmSync(outputRoot, { recursive: true, force: true });
 }

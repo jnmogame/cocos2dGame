@@ -360,9 +360,11 @@ function normalizeGeneratedCode(content, file) {
             result = `${importLine}\n${result}`;
         }
     }
+    // FairyGUI emits nested component fields as custom class types
+    // (e.g. `public m_title:UI_title;`), not only `fgui.*`. Strict TS needs `!`.
     result = result.replace(
-        /^(\s*(?:public|protected|private)\s+[A-Za-z_$][\w$]*)(\s*):\s*(fgui\.[^=;]+;)\s*$/gmu,
-        '$1!$2: $3',
+        /^(\s*(?:public|protected|private)\s+(?!static\b)[A-Za-z_$][\w$]*)(!?)(\s*:\s*)([^;=\n]+;)\s*$/gmu,
+        (_match, name, _bang, colon, type) => `${name}!${colon}${type}`,
     );
     if (/\bfgui\./u.test(result)
         && !/from\s+['"]fairygui-cc['"]/u.test(result)) {

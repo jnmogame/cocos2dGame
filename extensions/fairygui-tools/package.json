@@ -16,6 +16,17 @@
         "width": 720,
         "height": 560
       }
+    },
+    "scaffold": {
+      "title": "业务脚手架",
+      "type": "dockable",
+      "main": "./dist/panels/scaffold.js",
+      "size": {
+        "min-width": 480,
+        "min-height": 420,
+        "width": 560,
+        "height": 520
+      }
     }
   },
   "author": "NewProject",
@@ -41,6 +52,16 @@
         "path": "i18n:menu.develop/FairyGUI",
         "label": "项目配置",
         "message": "open-config"
+      },
+      {
+        "path": "i18n:menu.develop/FairyGUI",
+        "label": "新建 Feature",
+        "message": "open-feature-scaffold"
+      },
+      {
+        "path": "i18n:menu.develop/FairyGUI",
+        "label": "新建 Scene UI",
+        "message": "open-scene-ui-scaffold"
       },
       {
         "path": "i18n:menu.develop/FairyGUI",
@@ -92,6 +113,31 @@
       "open-config": {
         "methods": [
           "openConfig"
+        ]
+      },
+      "open-feature-scaffold": {
+        "methods": [
+          "openFeatureScaffold"
+        ]
+      },
+      "open-scene-ui-scaffold": {
+        "methods": [
+          "openSceneUIScaffold"
+        ]
+      },
+      "get-scaffold-state": {
+        "methods": [
+          "getScaffoldState"
+        ]
+      },
+      "create-feature": {
+        "methods": [
+          "createFeature"
+        ]
+      },
+      "create-scene-ui": {
+        "methods": [
+          "createSceneUI"
         ]
       },
       "create-scene-node": {

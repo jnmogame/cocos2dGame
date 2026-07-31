@@ -2,8 +2,12 @@
 
 import type { AppContext } from '../bootstrap/AppContext';
 import type { FeatureInstaller } from '../core/feature/FeatureInstaller';
-import FEATURE_0 from "../features/dialog";
+import FEATURE_0 from "../features/bag-pack";
+import FEATURE_1 from "../features/common-tips";
+import FEATURE_2 from "../features/dialog";
 
 export const GENERATED_GAME_FEATURES: readonly FeatureInstaller<AppContext>[] = [
     FEATURE_0,
+    FEATURE_1,
+    FEATURE_2,
 ];

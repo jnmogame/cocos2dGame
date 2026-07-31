@@ -11,79 +11,56 @@ import {
     type DialogView,
 } from './DialogUI';
 
-/**
- * Holds the latest open() params for the singleton Dialog instance.
- * Cleared before close so onClose can tell confirm apart from cancel.
- */
-let activeSession: DialogParams | undefined;
-
-function applyParams(view: DialogView, params: DialogParams): void {
-    activeSession = params;
-    view.m_text.text = params.message;
-    view.m_title.m_title.text = params.title;
-}
-
-function finish(
-    context: AppContext,
-    result: DialogResult,
-): void {
-    const session = activeSession;
-    activeSession = undefined;
-    context.ui.close(DIALOG_UI, result);
-    if (result === 'confirm') {
-        session?.onConfirm?.();
-    } else {
-        session?.onCancel?.();
-    }
-}
-
-function onCreate(
-    context: AppContext,
-    view: DialogView,
-    viewScope: FairyViewScope,
-): void {
-    // Current Fairy Dialog only exports m_close; treat it as Confirm/OK.
-    // When Designer adds m_confirm / m_cancel, bind them to finish(..., 'confirm'|'cancel').
-    viewScope.onClick(view.m_Confirm, () => {
-        finish(context, 'confirm');
-    });
-    viewScope.onClick(view.m_Cancel, () => {
-        finish(context, 'cancel');
-    });
-}
-
-function onOpen(view: DialogView, params: DialogParams): void {
-    applyParams(view, params);
-}
-
-function onRefresh(view: DialogView, params: DialogParams): void {
-    applyParams(view, params);
-}
-
-function onClose(): void {
-    // Scope dispose / closeRoute without an explicit result cancels the session.
-    const session = activeSession;
-    if (!session) {
-        return;
-    }
-    activeSession = undefined;
-    session.onCancel?.();
-}
-
 function createDialogHooks(context: AppContext) {
+    // Session state is scoped to the feature install closure, not the module.
+    // Each install() call (and each hot-restart) gets an independent instance.
+    let activeSession: DialogParams | undefined;
+
+    function applyParams(view: DialogView, params: DialogParams): void {
+        activeSession = params;
+        view.m_text.text = params.message;
+        view.m_title.m_title.text = params.title;
+    }
+
+    // Clears activeSession before calling close() so onClose() can distinguish
+    // an explicit result (session already undefined) from a forced teardown.
+    function finish(result: DialogResult): void {
+        const session = activeSession;
+        activeSession = undefined;
+        context.ui.close(DIALOG_UI, result);
+        if (result === 'confirm') {
+            session?.onConfirm?.();
+        } else {
+            session?.onCancel?.();
+        }
+    }
+
     return {
-        onCreate: (
-            view: DialogView,
-            viewScope: FairyViewScope,
-        ) => onCreate(context, view, viewScope),
-        onOpen,
-        onRefresh,
-        onClose,
+        onCreate: (view: DialogView, viewScope: FairyViewScope) => {
+            viewScope.onClick(view.m_Confirm, () => finish('confirm'));
+            viewScope.onClick(view.m_Cancel, () => finish('cancel'));
+        },
+        onOpen: (view: DialogView, params: DialogParams) => {
+            applyParams(view, params);
+        },
+        onRefresh: (view: DialogView, params: DialogParams) => {
+            applyParams(view, params);
+        },
+        // Triggered when UIService tears down the route without an explicit
+        // result (scope dispose, closeRoute, etc.).  Cancels the open session.
+        onClose: () => {
+            const session = activeSession;
+            if (!session) {
+                return;
+            }
+            activeSession = undefined;
+            session.onCancel?.();
+        },
     };
 }
 
 export const DIALOG_FEATURE = defineFeatureInstaller<AppContext>({
-    id: "feature/dialog",
+    id: 'feature/dialog',
 
     install(context, scope): void {
         context.ui.register(

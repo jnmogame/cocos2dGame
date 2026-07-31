@@ -1,15 +1,35 @@
 {
   "schemaVersion": 1,
-  "revision": "dc25d2ee8ca83167",
+  "revision": "77e9856e60b16e64",
   "bundle": "fairy-ui",
   "packages": [
+    {
+      "id": "d7b3fdgp",
+      "name": "BagPack",
+      "path": "BagPack",
+      "dependencies": [
+        {
+          "id": "132qvuca",
+          "name": "Common"
+        }
+      ],
+      "components": [
+        "BagPack"
+      ],
+      "assets": [
+        "BagPack.bin"
+      ]
+    },
     {
       "id": "132qvuca",
       "name": "Common",
       "path": "Common",
       "dependencies": [],
       "components": [
-        "Dialog"
+        "BagItem",
+        "Dialog",
+        "Frame",
+        "Tips"
       ],
       "assets": [
         "Common.bin",

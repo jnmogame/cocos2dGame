@@ -17,6 +17,7 @@ const {
 const { spawn } = require("node:child_process");
 
 let running = false;
+let scaffoldMode = "feature";
 
 function projectPath() {
     if (globalThis.Editor && Editor.Project && Editor.Project.path) {
@@ -152,21 +153,46 @@ function readConfigForPanel() {
     }
 }
 
-function execute(label, args) {
-    if (running) {
-        throw new Error("A FairyGUI synchronization task is already running.");
+function listFairyScreens() {
+    const catalogPath = join(
+        projectPath(),
+        "assets",
+        "app",
+        "scripts",
+        "generated",
+        "fairy",
+        "FairyCatalog.generated.ts",
+    );
+    if (!existsSync(catalogPath)) {
+        return [];
     }
-    const config = readConfig();
-    const script = join(config.root, "tools", "sync-fairygui.mjs");
+    const content = readFileSync(catalogPath, "utf8");
+    return [...content.matchAll(
+        /defineFairyScreen\(\{\s*[\s\S]*?packageName:\s*"(?<packageName>[^"]+)"[\s\S]*?componentName:\s*"(?<componentName>[^"]+)"/gu,
+    )]
+        .map((match) => ({
+            packageName: match.groups.packageName,
+            componentName: match.groups.componentName,
+            id: `${match.groups.packageName}/${match.groups.componentName}`,
+        }))
+        .sort((left, right) => left.id.localeCompare(right.id, "zh-CN"));
+}
+
+function executeTool(label, scriptRelativePath, args = []) {
+    if (running) {
+        throw new Error("A FairyGUI Tools task is already running.");
+    }
+    const root = projectPath();
+    const script = join(root, scriptRelativePath);
     if (!existsSync(script)) {
-        throw new Error(`Missing FairyGUI synchronization tool: ${script}`);
+        throw new Error(`Missing tool script: ${script}`);
     }
 
     running = true;
     console.info(`[FairyGUI Tools] ${label} started.`);
     return new Promise((resolvePromise, rejectPromise) => {
-        const child = spawn("node", [script, ...args(config)], {
-            cwd: config.root,
+        const child = spawn("node", [script, ...args], {
+            cwd: root,
             env: process.env,
             windowsHide: true,
         });
@@ -204,6 +230,26 @@ function execute(label, args) {
             rejectPromise(error);
         });
     });
+}
+
+function execute(label, args) {
+    return executeTool(
+        label,
+        join("tools", "sync-fairygui.mjs"),
+        typeof args === "function" ? args(readConfig()) : args,
+    );
+}
+
+async function refreshAssetsAfterScaffold() {
+    await Editor.Message.request("asset-db", "refresh-asset", "db://assets");
+}
+
+function normalizeScaffoldName(value) {
+    const name = String(value || "").trim().replaceAll("\\", "/");
+    if (!name) {
+        throw new Error("请填写 Package/Component，例如 Common/Dialog。");
+    }
+    return name;
 }
 
 function executeScene(method, args = []) {
@@ -298,6 +344,45 @@ exports.methods = {
 
     openConfig() {
         return Editor.Panel.open("fairygui-tools.config");
+    },
+
+    openFeatureScaffold() {
+        scaffoldMode = "feature";
+        return Editor.Panel.open("fairygui-tools.scaffold");
+    },
+
+    openSceneUIScaffold() {
+        scaffoldMode = "scene-ui";
+        return Editor.Panel.open("fairygui-tools.scaffold");
+    },
+
+    getScaffoldState() {
+        return {
+            mode: scaffoldMode,
+            screens: listFairyScreens(),
+        };
+    },
+
+    async createFeature(name) {
+        const target = normalizeScaffoldName(name);
+        const result = await executeTool(
+            "Feature scaffold",
+            join("tools", "create-feature.mjs"),
+            [target],
+        );
+        await refreshAssetsAfterScaffold();
+        return result;
+    },
+
+    async createSceneUI(name) {
+        const target = normalizeScaffoldName(name);
+        const result = await executeTool(
+            "Scene UI scaffold",
+            join("tools", "create-scene-ui.mjs"),
+            [target],
+        );
+        await refreshAssetsAfterScaffold();
+        return result;
     },
 
     async createSceneNode() {

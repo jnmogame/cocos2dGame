@@ -8,12 +8,13 @@ import {
     FairySceneNode,
     FairyViewScope,
 } from '../../presentation/fairy';
+import { showTips } from '../common-tips';
 import { DIALOG_UI } from '../dialog';
+import { BAG_PACK_UI } from '../bag-pack';
 import {
     GAME_SCREEN,
     type GameView,
 } from './GameUI';
-
 const {
     ccclass,
     property,
@@ -53,31 +54,49 @@ export class GameController extends AppSceneController {
         viewScope: FairyViewScope,
     ): void {
         const dialogUI = context.ui.scoped(sceneScope).bind(DIALOG_UI);
-
+        const bagPackUI = context.ui.scoped(sceneScope).bind(BAG_PACK_UI);
         viewScope.onClick(view.m_juese, () => {
-            void dialogUI.open({
-                message: '角色功能即将开放。',
-                title: '角色',
-                onConfirm: () => {
-                    context.logger.info('角色功能即将开放。');
-                },
-                onCancel: () => {
-                    context.logger.info('角色功能即将开放。');
-                },
-            });
+            void showTips('角色功能即将开放。');
         });
 
         viewScope.onClick(view.m_zhongmen, () => {
-            context.logger.info('宗门按钮 clicked.');
+            void bagPackUI.open({});
         });
         viewScope.onClick(view.m_tiaozhan, () => {
-            context.logger.info('挑战按钮 clicked.');
+            void dialogUI.open({
+                message: '挑战功能即将开放。',
+                title: '挑战',
+                onConfirm: () => {
+                    context.logger.info('挑战功能即将开放。');
+                },
+                onCancel: () => {
+                    context.logger.info('挑战功能即将开放。');
+                },
+            });
         });
         viewScope.onClick(view.m_shangdian, () => {
-            context.logger.info('商店按钮 clicked.');
+            void dialogUI.open({
+                message: '商店功能即将开放。',
+                title: '商店',
+                onConfirm: () => {
+                    context.logger.info('商店功能即将开放。');
+                },
+                onCancel: () => {
+                    context.logger.info('商店功能即将开放。');
+                },
+            });
         });
         viewScope.onClick(view.m_mijing, () => {
-            context.logger.info('秘境按钮 clicked.');
+            void dialogUI.open({
+                message: '秘境功能即将开放。',
+                title: '秘境',
+                onConfirm: () => {
+                    context.logger.info('秘境功能即将开放。');
+                },
+                onCancel: () => {
+                    context.logger.info('秘境功能即将开放。');
+                },
+            });
         });
     }
 

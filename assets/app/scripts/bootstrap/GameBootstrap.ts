@@ -2,10 +2,12 @@ import {
     _decorator,
     Camera,
     Canvas,
+    Color,
     Component,
     director,
     game,
     Game,
+    Label,
     Layers,
     Node,
     UITransform,
@@ -23,6 +25,28 @@ import { SCENE_ROUTES } from '../generated/fairy/SceneCatalog.generated';
 import { GAME_RUNTIME, GAME_SCREEN } from './GameDefinitions';
 import { GAME_ENTRY_SCENE, GAME_FEATURES } from './GameFeatures';
 const { ccclass } = _decorator;
+
+function formatBootstrapError(error: unknown): string {
+    if (!(error instanceof Error)) {
+        return String(error);
+    }
+    const parts = [`${error.name}: ${error.message}`];
+    const detail = error as Error & {
+        readonly featureId?: string;
+    };
+    if (typeof detail.featureId === 'string' && detail.featureId) {
+        parts.push(`Feature: ${detail.featureId}`);
+    }
+    // FeatureInstallationError stores the underlying failure on a custom field
+    // named `cause`; read it without relying on ES2022 Error.cause typings.
+    const nested = (error as unknown as { readonly cause?: unknown }).cause;
+    if (nested !== undefined) {
+        parts.push(
+            `Detail: ${nested instanceof Error ? nested.message : String(nested)}`,
+        );
+    }
+    return parts.join('\n');
+}
 
 export enum GameBootstrapState {
     Idle = 'idle',
@@ -171,6 +195,7 @@ export class GameBootstrap extends Component {
                 applicationId: context.runtime.applicationId,
                 environment: context.runtime.environment,
             });
+            this.showFatalError(error, 'bootstrap');
         });
     }
 
@@ -257,6 +282,46 @@ export class GameBootstrap extends Component {
         context.logger.error('Application entered the failed state.', error, {
             source,
         });
+        this.showFatalError(error, source);
+    }
+
+    /**
+     * Black-screen failures are hard to diagnose from the browser console alone
+     * (preview also emits unrelated inspector.js XHR noise). Surface the real
+     * bootstrap/scene error on the persistent Canvas.
+     */
+    private showFatalError(error: unknown, source: string): void {
+        const canvas = this.runtimeCanvas;
+        if (!canvas?.isValid) {
+            return;
+        }
+        const existing = canvas.getChildByName('BootstrapFatalError');
+        if (existing?.isValid) {
+            existing.destroy();
+        }
+        const node = new Node('BootstrapFatalError');
+        node.layer = Layers.Enum.UI_2D;
+        node.setParent(canvas);
+        node.addComponent(UITransform).setContentSize(680, 600);
+        const label = node.addComponent(Label);
+        label.string = `启动失败 (${source})\n\n${formatBootstrapError(error)}\n\n`
+            + '请查看 Creator / 浏览器控制台中带 Bootstrap / Feature / '
+            + 'FairySceneNode 的红字，忽略 inspector.js 的 responseText 噪音。';
+        label.fontSize = 22;
+        label.lineHeight = 30;
+        label.color = new Color(255, 96, 96, 255);
+        label.horizontalAlign = Label.HorizontalAlign.CENTER;
+        label.verticalAlign = Label.VerticalAlign.CENTER;
+        label.overflow = Label.Overflow.RESIZE_HEIGHT;
+        const widget = node.addComponent(Widget);
+        widget.isAlignTop = true;
+        widget.isAlignBottom = true;
+        widget.isAlignLeft = true;
+        widget.isAlignRight = true;
+        widget.top = 40;
+        widget.bottom = 40;
+        widget.left = 20;
+        widget.right = 20;
     }
 
     private async installSceneControllers(

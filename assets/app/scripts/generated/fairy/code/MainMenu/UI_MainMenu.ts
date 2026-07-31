@@ -4,7 +4,7 @@ import * as fgui from 'fairygui-cc';
 
 export default class UI_MainMenu extends fgui.GComponent {
 
-	public m_startBtn!: fgui.GButton;
+	public m_startBtn!:fgui.GButton;
 	public static URL:string = "ui://0f94ks39ns2v2";
 
 	public static createInstance():UI_MainMenu {

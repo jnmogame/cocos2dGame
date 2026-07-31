@@ -23,12 +23,17 @@
   },
   "include": [
     "tests/asset-service.spec.ts",
+    "tests/bag-pack-service.spec.ts",
     "tests/core.spec.ts",
     "tests/fairy-package.spec.ts",
     "tests/scene-flow.spec.ts",
     "tests/usability.typecheck.ts",
     "tests/ui-service.spec.ts",
     "tests/runtime-mocks/cc/index.ts",
-    "tests/runtime-mocks/fairygui-cc/index.ts"
+    "tests/runtime-mocks/fairygui-cc/index.ts",
+    "assets/app/scripts/features/bag-pack/BagPackService.ts",
+    "assets/app/scripts/core/lifecycle/LifetimeScope.ts",
+    "assets/app/scripts/core/lifecycle/Disposable.ts",
+    "assets/app/scripts/core/save/SaveService.ts"
   ]
 }

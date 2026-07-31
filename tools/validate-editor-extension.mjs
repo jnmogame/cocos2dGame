@@ -20,6 +20,11 @@ const requiredMessages = [
     'save-config',
     'scan-packages',
     'open-config',
+    'open-feature-scaffold',
+    'open-scene-ui-scaffold',
+    'get-scaffold-state',
+    'create-feature',
+    'create-scene-ui',
     'create-scene-node',
     'refresh-previews',
 ];
@@ -34,12 +39,18 @@ if (!manifest.panels?.config?.main) {
         'FairyGUI Tools must declare the config panel in top-level "panels".',
     );
 }
+if (!manifest.panels?.scaffold?.main) {
+    throw new Error(
+        'FairyGUI Tools must declare the scaffold panel in top-level "panels".',
+    );
+}
 
 const scriptPaths = [
     manifest.main,
     manifest.contributions?.scene?.script,
     manifest.contributions?.inspector?.section?.node?.FairySceneNode,
     manifest.panels?.config?.main,
+    manifest.panels?.scaffold?.main,
 ].filter(Boolean);
 
 for (const relativePath of scriptPaths) {
@@ -53,12 +64,16 @@ for (const relativePath of scriptPaths) {
     });
 }
 
-const panelPath = resolve(
-    extensionRoot,
-    manifest.panels.config.main,
-);
-if (dirname(panelPath) !== join(extensionRoot, 'dist', 'panels')) {
-    throw new Error('FairyGUI config panel must live under dist/panels.');
+for (const panelName of ['config', 'scaffold']) {
+    const panelPath = resolve(
+        extensionRoot,
+        manifest.panels[panelName].main,
+    );
+    if (dirname(panelPath) !== join(extensionRoot, 'dist', 'panels')) {
+        throw new Error(
+            `FairyGUI ${panelName} panel must live under dist/panels.`,
+        );
+    }
 }
 
 console.log(

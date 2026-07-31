@@ -6,11 +6,11 @@ import UI_title from "./UI_title";
 
 export default class UI_Dialog extends fgui.GComponent {
 
-	public m_bg!: fgui.GLoader;
-	public m_text!: fgui.GRichTextField;
-	public m_Confirm!: fgui.GButton;
-	public m_Cancel!: fgui.GButton;
-	public m_title!: UI_title;
+	public m_bg!:fgui.GLoader;
+	public m_text!:fgui.GRichTextField;
+	public m_Confirm!:fgui.GButton;
+	public m_Cancel!:fgui.GButton;
+	public m_title!:UI_title;
 	public static URL:string = "ui://132qvucatdk10";
 
 	public static createInstance():UI_Dialog {

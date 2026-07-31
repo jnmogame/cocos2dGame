@@ -7,33 +7,44 @@ import {
 import {
     defineFairyPackage,
 } from '../../presentation/fairy/FairyPackageService';
-import BINDER_0 from "./code/Common/CommonBinder";
-import COMPONENT_0_0 from "./code/Common/UI_Dialog";
-import BINDER_1 from "./code/Game/GameBinder";
-import COMPONENT_1_0 from "./code/Game/UI_Game";
-import BINDER_2 from "./code/MainMenu/MainMenuBinder";
-import COMPONENT_2_0 from "./code/MainMenu/UI_MainMenu";
+import BINDER_0 from "./code/BagPack/BagPackBinder";
+import COMPONENT_0_0 from "./code/BagPack/UI_BagPack";
+import BINDER_1 from "./code/Common/CommonBinder";
+import COMPONENT_1_0 from "./code/Common/UI_BagItem";
+import COMPONENT_1_1 from "./code/Common/UI_Dialog";
+import COMPONENT_1_2 from "./code/Common/UI_Frame";
+import COMPONENT_1_3 from "./code/Common/UI_Tips";
+import BINDER_2 from "./code/Game/GameBinder";
+import COMPONENT_2_0 from "./code/Game/UI_Game";
+import BINDER_3 from "./code/MainMenu/MainMenuBinder";
+import COMPONENT_3_0 from "./code/MainMenu/UI_MainMenu";
 
 const PACKAGE_0 = defineFairyPackage({
-    id: "fairy:generated:132qvuca",
+    id: "fairy:generated:d7b3fdgp",
     bundle: 'fairy-ui',
-    path: "Common",
-    resident: true,
+    path: "BagPack",
 });
 
 const PACKAGE_1 = defineFairyPackage({
+    id: "fairy:generated:132qvuca",
+    bundle: 'fairy-ui',
+    path: "Common",
+});
+
+const PACKAGE_2 = defineFairyPackage({
     id: "fairy:generated:1sq7tco7",
     bundle: 'fairy-ui',
     path: "Game",
 });
 
-const PACKAGE_2 = defineFairyPackage({
+const PACKAGE_3 = defineFairyPackage({
     id: "fairy:generated:0f94ks39",
     bundle: 'fairy-ui',
     path: "MainMenu",
 });
 
 const BIND_0 = bindFairyOnce(() => {
+    BIND_1();
     BINDER_0.bindAll();
 });
 
@@ -45,47 +56,97 @@ const BIND_2 = bindFairyOnce(() => {
     BINDER_2.bindAll();
 });
 
+const BIND_3 = bindFairyOnce(() => {
+    BINDER_3.bindAll();
+});
+
 export const FAIRY = {
-    "Common": {
-        "Dialog": defineFairyScreen({
+    "BagPack": {
+        "BagPack": defineFairyScreen({
             package: PACKAGE_0,
+            packageId: "d7b3fdgp",
+            packageName: "BagPack",
+            componentName: "BagPack",
+            routeId: "ui/bag-pack",
+            url: "ui://d7b3fdgpdobp0",
+            componentClass: COMPONENT_0_0,
+            bind: BIND_0,
+        }),
+    },
+    "Common": {
+        "BagItem": defineFairyScreen({
+            package: PACKAGE_1,
+            packageId: "132qvuca",
+            packageName: "Common",
+            componentName: "BagItem",
+            routeId: "ui/common/bag-item",
+            url: "ui://132qvucadobp4f",
+            componentClass: COMPONENT_1_0,
+            bind: BIND_1,
+        }),
+        "Dialog": defineFairyScreen({
+            package: PACKAGE_1,
             packageId: "132qvuca",
             packageName: "Common",
             componentName: "Dialog",
             routeId: "ui/common/dialog",
             url: "ui://132qvucatdk10",
-            componentClass: COMPONENT_0_0,
-            bind: BIND_0,
+            componentClass: COMPONENT_1_1,
+            bind: BIND_1,
+        }),
+        "Frame": defineFairyScreen({
+            package: PACKAGE_1,
+            packageId: "132qvuca",
+            packageName: "Common",
+            componentName: "Frame",
+            routeId: "ui/common/frame",
+            url: "ui://132qvucadobp4d",
+            componentClass: COMPONENT_1_2,
+            bind: BIND_1,
+        }),
+        "Tips": defineFairyScreen({
+            package: PACKAGE_1,
+            packageId: "132qvuca",
+            packageName: "Common",
+            componentName: "Tips",
+            routeId: "ui/common/tips",
+            url: "ui://132qvucadobp4c",
+            componentClass: COMPONENT_1_3,
+            bind: BIND_1,
         }),
     },
     "Game": {
         "Game": defineFairyScreen({
-            package: PACKAGE_1,
+            package: PACKAGE_2,
             packageId: "1sq7tco7",
             packageName: "Game",
             componentName: "Game",
             routeId: "ui/game",
             url: "ui://1sq7tco7tdk10",
-            componentClass: COMPONENT_1_0,
-            bind: BIND_1,
+            componentClass: COMPONENT_2_0,
+            bind: BIND_2,
         }),
     },
     "MainMenu": {
         "MainMenu": defineFairyScreen({
-            package: PACKAGE_2,
+            package: PACKAGE_3,
             packageId: "0f94ks39",
             packageName: "MainMenu",
             componentName: "MainMenu",
             routeId: "ui/main-menu",
             url: "ui://0f94ks39ns2v2",
-            componentClass: COMPONENT_2_0,
-            bind: BIND_2,
+            componentClass: COMPONENT_3_0,
+            bind: BIND_3,
         }),
     },
 } as const;
 
 export const FAIRY_SCREEN_INDEX = {
+    "d7b3fdgp/BagPack": FAIRY["BagPack"]["BagPack"],
+    "132qvuca/BagItem": FAIRY["Common"]["BagItem"],
     "132qvuca/Dialog": FAIRY["Common"]["Dialog"],
+    "132qvuca/Frame": FAIRY["Common"]["Frame"],
+    "132qvuca/Tips": FAIRY["Common"]["Tips"],
     "1sq7tco7/Game": FAIRY["Game"]["Game"],
     "0f94ks39/MainMenu": FAIRY["MainMenu"]["MainMenu"],
 } as const;
